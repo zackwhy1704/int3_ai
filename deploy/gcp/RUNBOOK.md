@@ -98,6 +98,49 @@ gated backend and a random hostname, and prints three single-use invite links **
 it refuses if its output is piped or redirected. `--no-invites` provisions without minting any. Each backend takes about 420 MiB. Run it again for fresh
 invites. The cap is per tenant, per day, and we pay it.
 
+## A new partner in local mode: `partnerlocal` (prepared, not run)
+
+Not run yet: the owner decides when. This is the path `zacklocal` was provisioned with on 2026-11-25
+(`docs/LOCAL_MODE_DEPLOY_PLAN.md` §6), with one difference: `partnerlocal` keeps the **default** credential
+sources, with no `personal_login`. Synthetic data only (the fictional Brindlewood seed under its own email
+domain). Users priya, marcus and ada. Local-mode users get **no** VM container and **no** `provision-user.sh`.
+**No invites are minted here.** Minting them is a separate decision (§6 step 4).
+
+```bash
+bash deploy/gcp/ops.sh ssh
+sudo -i
+cd /opt/int3 && . deploy/gcp/vm/lib.sh && load_secrets
+B=int3-brain-1; ADM=(-e ADMIN_DB_USER -e ADMIN_DB_PASSWORD)
+q() { docker exec -e PGPASSWORD="$ADMIN_DB_PASSWORD" int3-db-1 psql -U "$ADMIN_DB_USER" -d control -tAc "$1"; }
+
+# 0. Preconditions: control at v5 or later, and no tenant of that name.
+q "select max(version) from schema_migrations"                      # expect 5 (or more)
+q "select count(*) from tenants where id = 'partnerlocal'"          # expect 0; stop if not
+
+# 1. Provision from the synthetic seed, under its own email domain.
+seed=/tmp/seed-partnerlocal
+docker exec $B sh -c "rm -rf $seed && cp -r /app/seed/brindlewood $seed && sed -i 's/@brindlewood\.example/@partnerlocal.example/' $seed/users.yaml"
+docker exec "${ADM[@]}" $B python -m app.tenants.admin provision --id partnerlocal --name "partnerlocal (synthetic demo data)" --seed $seed
+docker exec $B rm -rf $seed
+
+# 2. Local mode.
+docker exec "${ADM[@]}" $B python -m app.launcher.admin set-launch-mode --tenant partnerlocal --mode local
+
+# 3. Credential sources: the default, written out so the intent is on record (no personal_login).
+docker exec "${ADM[@]}" $B python -m app.launcher.admin set-credential-sources --tenant partnerlocal api_key,local_endpoint,hermes_oauth
+
+# 4. Verify.
+q "select id, launch_mode, array_to_string(allowed_credential_sources, ','), cancelled_at is null from tenants where id = 'partnerlocal'"
+                                                                    # expect partnerlocal|local|api_key,local_endpoint,hermes_oauth|t
+docker ps --format '{{.Names}}' | grep -c partnerlocal              # expect 0 (no per-user containers)
+q "select count(*) from launcher_invites where tenant_id = 'partnerlocal'"   # expect 0
+bash deploy/gcp/vm/db-counts.sh int3-db-1 "$ADMIN_DB_USER" "$ADMIN_DB_PASSWORD" | grep partnerlocal
+                                                                    # expect claims 59, documents 18 (the seed)
+```
+
+Undo, if it is not wanted after all: `python -m app.launcher.admin cancel-tenant --tenant partnerlocal`
+(as in §6 step 6; nothing has signed in, so there is nothing to revoke).
+
 ## Installer
 
 Published as GitHub pre-releases (the repo is public), unsigned (Smart App Control must be Off or
