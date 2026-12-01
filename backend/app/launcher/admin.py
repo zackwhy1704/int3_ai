@@ -5,6 +5,7 @@ container), never from the API process.
     python -m app.launcher.admin revoke-user --tenant brindlewood --user priya
     python -m app.launcher.admin record-build --platform windows --package-version <observed> --release v0.22.6
     python -m app.launcher.admin cancel-tenant --tenant brindlewood
+    python -m app.launcher.admin reinstate-tenant --tenant brindlewood
     python -m app.launcher.admin purge-memories [--days 30]
     python -m app.launcher.admin set-launch-mode --tenant brindlewood --mode local|hosted
     python -m app.launcher.admin set-credential-sources --tenant brindlewood api_key,local_endpoint,hermes_oauth
@@ -15,8 +16,10 @@ every launcher device of that user (offboarding, lost laptop when they cannot do
 `record-build` records an OBSERVED official Hermes Desktop package version (the launcher shows it;
 MSIX versions cannot be derived from the tag) against a release in hermes_compat, so the launcher
 reports that build with the release's state instead of "untested".
-`cancel-tenant` ends the company's access at once (every launcher device revoked; brain tokens of a
-cancelled tenant are refused) and starts the memory retention clock. `purge-memories` deletes the
+`cancel-tenant` ends the company's access at once (every launcher device revoked, outstanding invites
+expired; sign-in, refresh, launcher and brain tokens of a cancelled tenant are refused) and starts the
+memory retention clock. `reinstate-tenant` undoes the cancellation only: devices stay signed out, old
+invites stay expired, and purged memories stay gone. `purge-memories` deletes the
 memories of every tenant cancelled more than MEMORY_RETENTION_DAYS (default 30) ago and audits it;
 run it daily (e.g. a systemd timer on the VM). Both print counts only, never content.
 `set-launch-mode` switches a company between hosted Hermes (a container per user on the VM) and local
@@ -93,6 +96,8 @@ def main(argv: list[str] | None = None) -> None:
     rb.add_argument("--release", required=True)
     ct = sub.add_parser("cancel-tenant")
     ct.add_argument("--tenant", required=True)
+    rt = sub.add_parser("reinstate-tenant")
+    rt.add_argument("--tenant", required=True)
     pm = sub.add_parser("purge-memories")
     pm.add_argument("--days", type=int, default=None)
     lm = sub.add_parser("set-launch-mode")
@@ -113,9 +118,12 @@ def main(argv: list[str] | None = None) -> None:
     with admin_conn(config.CONTROL_DB) as control:
         if a.cmd == "invite":
             server_url = _require_secure(a.server_url)
-            code = tokens.mint_invite(
-                control, a.tenant, a.user, a.ttl_hours, f"operator:{getpass.getuser()}"
-            )
+            try:
+                code = tokens.mint_invite(
+                    control, a.tenant, a.user, a.ttl_hours, f"operator:{getpass.getuser()}"
+                )
+            except ValueError as e:
+                raise SystemExit(str(e)) from None
             print(f"single-use launcher invite for {a.user}@{a.tenant}"
                   f" (expires in {min(a.ttl_hours, config.LAUNCHER_INVITE_MAX_HOURS):g}h):")
             print(f"  {server_url.rstrip('/')}/invite#{code}")
@@ -170,9 +178,24 @@ def main(argv: list[str] | None = None) -> None:
             ).fetchall()
             for d in devices:
                 tokens.revoke_device(control, d["id"])
+            # Invites not yet used are expired too, so reinstating the tenant later revives none of them.
+            invites = control.execute(
+                "UPDATE launcher_invites SET expires_at = now() WHERE tenant_id = %s AND used_at IS NULL"
+                " AND expires_at > now()", (a.tenant,)).rowcount
             print(f"tenant {a.tenant} cancelled at {row['cancelled_at'].isoformat()}; revoked"
-                  f" {len(devices)} launcher device(s); memories purge after"
-                  f" {config.MEMORY_RETENTION_DAYS} days")
+                  f" {len(devices)} launcher device(s) and {invites} outstanding invite(s);"
+                  f" memories purge after {config.MEMORY_RETENTION_DAYS} days")
+        elif a.cmd == "reinstate-tenant":
+            t = _tenant(control, a.tenant)
+            if t["cancelled_at"] is None:
+                raise SystemExit(f"tenant {a.tenant} is not cancelled")
+            purged = control.execute(
+                "SELECT coalesce(sum(count), 0) AS n FROM memory_audit WHERE tenant_id = %s"
+                " AND action = 'purge' AND at >= %s", (a.tenant, t["cancelled_at"])).fetchone()["n"]
+            control.execute("UPDATE tenants SET cancelled_at = NULL WHERE id = %s", (a.tenant,))
+            print(f"tenant {a.tenant} reinstated (cancelled since {t['cancelled_at'].isoformat()});"
+                  f" {purged} memor{'y was' if purged == 1 else 'ies were'} purged meanwhile")
+            print("  every launcher device stays signed out and old invites stay expired: invite each user again")
         else:
             devices = control.execute(
                 "SELECT id FROM launcher_devices WHERE tenant_id = %s AND user_id = %s"

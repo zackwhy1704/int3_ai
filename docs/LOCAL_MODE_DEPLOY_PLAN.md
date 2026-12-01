@@ -187,8 +187,10 @@ rollback was needed. Step 8 is the Store-Hermes test.
 5. Give the partner `docs/PARTNER_GUIDE_LOCAL.md`.
 6. Offboarding:
    - one user: `revoke-user`;
-   - the whole company: `cancel-tenant`, which stops access at once; memories are purged 30 days later
-     by the timer and are gone from backups 30 days after that.
+   - the whole company: `cancel-tenant`, which stops access at once (devices signed out, unused invites
+     expired, every token of the tenant refused); memories are purged 30 days later by the timer and are
+     gone from backups 30 days after that;
+   - a company that comes back: `reinstate-tenant`, then new invites (RUNBOOK, memory retention).
 
 ## 7. Not covered
 

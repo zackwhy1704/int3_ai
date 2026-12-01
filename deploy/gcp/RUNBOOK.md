@@ -208,9 +208,17 @@ The bucket is private and the VM can write and read but not delete.
 
 `int3-purge-memories.timer`, daily at 03:00 Singapore time (local mode only): deletes the assistant
 memories of tenants cancelled more than `MEMORY_RETENTION_DAYS` (default 30) ago and audits it with counts
-(`app.launcher.admin purge-memories`; `cancel-tenant --tenant T` starts the clock and signs everyone out). A
-purged memory stays in backups until they expire, so the worst case is 30 + 30 days. Run by hand: `sudo
-systemctl start int3-purge-memories; sudo journalctl -u int3-purge-memories`.
+(`app.launcher.admin purge-memories`; `cancel-tenant --tenant T` starts the clock, signs everyone out and
+expires invites not yet used; from then on sign-in, refresh and every launcher and brain token of T are
+refused). A purged memory stays in backups until they expire, so the worst case is 30 + 30 days. Run by
+hand: `sudo systemctl start int3-purge-memories; sudo journalctl -u int3-purge-memories`.
+
+`purge-memories --days N` purges every tenant cancelled more than N days ago, not one tenant: before using a
+short N by hand, check `select id, cancelled_at from tenants where cancelled_at is not null`.
+
+A cancelled company that comes back: `app.launcher.admin reinstate-tenant --tenant T`. It clears the
+cancellation only. Every device stays signed out and old invites stay expired, so invite each user again.
+Memories already purged stay gone; the command prints how many were.
 
 `int3-restore-test.timer`, weekly: the newest dump goes into a throwaway Postgres with no network, and
 its counts must equal the manifest. Run by hand: `sudo systemctl start int3-restore-test; sudo journalctl

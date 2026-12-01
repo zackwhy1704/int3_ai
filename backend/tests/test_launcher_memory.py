@@ -10,6 +10,8 @@ Invariants proven here:
   - deletion is a hard delete; every deletion is audited with counts, never content
   - a cancelled tenant's brain tokens stop at once; its memories are purged only after the
     retention window, and the purge is audited
+  - a cancelled tenant also cannot sign in (even with an invite minted earlier), refresh, open the int3
+    app's Memory tab or get new invites; reinstating it reopens none of the old sessions or invites
   - memory content never lands in brain_audit
 """
 
@@ -19,10 +21,10 @@ import pytest
 
 from app import config
 from app.db import control_conn, tenant_conn
-from app.launcher import local_policy, memory
+from app.launcher import admin, local_policy, memory, tokens
 from app.tenants.admin import admin_conn
 
-from .test_launcher import _bearer, _sign_in
+from .test_launcher import _bearer, _invite, _sign_in
 from .test_launcher_local import TENANT, _brain_token, _report, _set_mode, good_report
 
 SECRET_FACT = "My desk is 4B and I prefer the Tuesday standup notes in bullet form"
@@ -190,6 +192,44 @@ def test_cancelled_tenant_stops_now_and_purges_after_retention(client, local_ten
     assert _count() == 0
     last = _memory_audit()[-1]
     assert (last["action"], last["count"], last["actor"]) == ("purge", 1, "retention")
+
+
+def test_a_cancelled_tenant_cannot_sign_in_refresh_or_open_the_app(client, local_tenant):
+    """Cancelled = no access by any door, not only the brain token: an invite minted before the cancel,
+    a launcher session that is still open, its refresh token, and new invites are all refused."""
+    session = _sign_in(client, "priya")
+    early_invite = _invite("priya")
+    with admin_conn(config.CONTROL_DB) as c:  # SQL, not the CLI: no device is revoked here
+        c.execute("UPDATE tenants SET cancelled_at = now() WHERE id = %s", (TENANT,))
+    r = client.post("/launcher/auth/invite", json={"invite": early_invite, "label": "x", "platform": "windows"})
+    assert r.status_code == 401
+    access = _bearer(session["access_token"])
+    assert client.get("/launcher/me", headers=access).status_code == 401
+    assert client.get("/launcher/local/memory", headers=access).status_code == 401
+    assert client.post("/launcher/local/memory/delete", json={"all": True}, headers=access).status_code == 401
+    assert client.post("/launcher/auth/refresh", json={"refresh_token": session["refresh_token"]}).status_code == 401
+    with admin_conn(config.CONTROL_DB) as c, pytest.raises(ValueError, match="cancelled"):
+        tokens.mint_invite(c, TENANT, "priya", 1, "test")
+
+
+def test_cancel_and_reinstate_through_the_cli(client, local_tenant, capsys):
+    session = _sign_in(client, "priya")
+    early_invite = _invite("priya")
+    admin.main(["cancel-tenant", "--tenant", TENANT])
+    out = capsys.readouterr().out
+    assert "revoked" in out and "outstanding invite" in out
+    admin.main(["reinstate-tenant", "--tenant", TENANT])
+    assert "reinstated" in capsys.readouterr().out
+    with control_conn() as c:
+        assert c.execute("SELECT cancelled_at FROM tenants WHERE id = %s", (TENANT,)).fetchone()["cancelled_at"] is None
+    # reinstating opens no old door: the devices stay signed out and the early invite stays dead...
+    assert client.get("/launcher/me", headers=_bearer(session["access_token"])).status_code == 401
+    r = client.post("/launcher/auth/invite", json={"invite": early_invite, "label": "x", "platform": "windows"})
+    assert r.status_code == 401
+    # ...and a new invite signs in as usual
+    assert _sign_in(client, "priya")["access_token"]
+    with pytest.raises(SystemExit, match="not cancelled"):
+        admin.main(["reinstate-tenant", "--tenant", TENANT])
 
 
 def test_preferences_come_every_turn_and_unrelated_turns_get_no_facts(client, local_tenant):

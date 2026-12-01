@@ -44,6 +44,9 @@ def mint_invite(control, tenant_id: str, user_id: str, ttl_hours: float, created
         "SELECT 1 FROM identities WHERE tenant_id = %s AND user_id = %s", (tenant_id, user_id)
     ).fetchone():
         raise ValueError(f"no identity for {tenant_id}/{user_id}")
+    if control.execute("SELECT 1 FROM tenants WHERE id = %s AND cancelled_at IS NOT NULL",
+                       (tenant_id,)).fetchone():
+        raise ValueError(f"tenant {tenant_id} is cancelled; reinstate it before inviting anyone")
     ttl = max(0.0, min(float(ttl_hours), float(config.LAUNCHER_INVITE_MAX_HOURS)))
     code = INVITE_PREFIX + secrets.token_urlsafe(32)
     control.execute(
@@ -82,14 +85,16 @@ def _issue_pair(control, device_id) -> dict:
 
 
 def redeem_invite(control, code: str, label: str, platform: str) -> dict | None:
-    """Consume an invite (atomically, only while its identity still exists) and open a device
-    session. None for an unknown, used or expired invite: the caller answers a generic 401."""
+    """Consume an invite (atomically, only while its identity still exists and its tenant is not
+    cancelled) and open a device session. None for an unknown, used or expired invite, or one of a
+    cancelled tenant: the caller answers a generic 401."""
     if not code:
         return None
     row = control.execute(
-        "UPDATE launcher_invites v SET used_at = now() FROM identities i"
+        "UPDATE launcher_invites v SET used_at = now() FROM identities i, tenants tn"
         " WHERE v.token_hash = %s AND v.used_at IS NULL AND v.expires_at > now()"
         " AND i.tenant_id = v.tenant_id AND i.user_id = v.user_id"
+        " AND tn.id = v.tenant_id AND tn.cancelled_at IS NULL"
         " RETURNING v.tenant_id, v.user_id",
         (hash_token(code),),
     ).fetchone()
@@ -112,11 +117,12 @@ def refresh(control, refresh_token: str) -> dict | None:
         return None
     h = hash_token(refresh_token)
     row = control.execute(
-        "UPDATE launcher_tokens t SET used_at = now() FROM launcher_devices d, identities i"
+        "UPDATE launcher_tokens t SET used_at = now() FROM launcher_devices d, identities i, tenants tn"
         " WHERE t.token_hash = %s AND t.kind = 'refresh' AND t.used_at IS NULL"
         " AND t.revoked_at IS NULL AND t.expires_at > now()"
         " AND d.id = t.device_id AND d.revoked_at IS NULL"
         " AND i.tenant_id = d.tenant_id AND i.user_id = d.user_id"
+        " AND tn.id = d.tenant_id AND tn.cancelled_at IS NULL"
         " RETURNING t.device_id",
         (h,),
     ).fetchone()
@@ -134,13 +140,15 @@ def refresh(control, refresh_token: str) -> dict | None:
 
 
 def resolve_access(control, access_token: str) -> dict | None:
-    """(tenant_id, user_id, device_id) for a live access token on a live device, else None."""
+    """(tenant_id, user_id, device_id) for a live access token on a live device of a tenant that is
+    not cancelled, else None."""
     if not access_token:
         return None
     row = control.execute(
         "SELECT d.tenant_id, d.user_id, d.id AS device_id FROM launcher_tokens t"
         " JOIN launcher_devices d ON d.id = t.device_id"
         " JOIN identities i ON i.tenant_id = d.tenant_id AND i.user_id = d.user_id"
+        " JOIN tenants tn ON tn.id = d.tenant_id AND tn.cancelled_at IS NULL"
         " WHERE t.token_hash = %s AND t.kind = 'access' AND t.revoked_at IS NULL"
         " AND t.expires_at > now() AND d.revoked_at IS NULL",
         (hash_token(access_token),),
