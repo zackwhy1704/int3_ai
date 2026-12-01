@@ -30,3 +30,10 @@ RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY backend/pytest.ini /app/pytest.ini
 COPY backend/tests/ /app/tests/
 COPY seed/ /app/seed/
+
+# Which checkout this image was built from (scripts/run-tests.sh passes the commit, plus "-dirty"
+# for uncommitted changes). tests/conftest.py separately refuses to run when the code baked in here
+# differs from the checkout mounted at /repo, so a stale image fails loudly however it is run.
+ARG INT3_SOURCE=unknown
+ENV INT3_SOURCE=${INT3_SOURCE}
+LABEL int3.source=${INT3_SOURCE}

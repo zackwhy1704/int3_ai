@@ -2,13 +2,15 @@
 to provision fixture tenants; the app under test never uses them):
 
     docker compose --profile dev up -d
-    docker compose run --rm tools pytest -v
+    scripts/run-tests.sh backend      # rebuilds the tools image first; see the stale-image check below
 
 Every signed-in request in these tests goes through the real sign-in flow against the
 local test identity provider: signed ID tokens, JWKS verification, PKCE, state and
 nonce, the tenant policy, subject binding and a server-side session cookie.
 """
 
+import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -53,6 +55,55 @@ USERS = {  # email local part -> (tenant, email domain)
     "sam": ("brindlewood_labs", "brindlewood.example"),
 }
 A_USERS = ["priya", "marcus", "ada"]
+
+# The code under test is baked into the tools image; the checkout is mounted read-only at /repo.
+# If they differ, the image is stale (built before the latest change): refuse to run rather than
+# pass or fail against old code. Rebuild with scripts/run-tests.sh (or `docker compose --profile
+# tools build tools`) and use `docker compose run --rm`, never `exec` into a long-running container.
+REPO = Path("/repo")
+BAKED_VS_CHECKOUT = [  # (path in the image, path in the checkout)
+    (Path("/app/app"), REPO / "backend/app"),
+    (Path("/app/tests"), REPO / "backend/tests"),
+    (Path("/app/seed"), REPO / "seed"),
+    (Path("/app/pytest.ini"), REPO / "backend/pytest.ini"),
+]
+
+
+def _digests(root: Path) -> dict[str, str]:
+    if root.is_file():
+        return {root.name: hashlib.sha256(root.read_bytes()).hexdigest()}
+    if not root.is_dir():
+        return {}
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        # The same exclusions as .dockerignore, so only files the build copies are compared.
+        if p.is_file() and not {"__pycache__", ".pytest_cache"} & set(p.parts)
+        and p.suffix != ".pyc" and not p.name.startswith(".env")
+    }
+
+
+def stale_files() -> list[str]:
+    """Files whose baked-in copy differs from, or is missing in, the mounted checkout."""
+    stale = []
+    for baked, checkout in BAKED_VS_CHECKOUT:
+        a, b = _digests(baked), _digests(checkout)
+        where = checkout.relative_to(REPO)
+        stale += [f"{where}/{f}" for f in sorted(set(a) ^ set(b))]
+        stale += [f"{where}/{f}" for f in sorted(set(a) & set(b)) if a[f] != b[f]]
+    return stale
+
+
+def pytest_sessionstart(session):
+    if not REPO.is_dir():
+        pytest.exit("STALE-IMAGE CHECK: the checkout is not mounted at /repo, so this image can't be "
+                    "shown to be current. Run via scripts/run-tests.sh.", returncode=4)
+    stale = stale_files()
+    if stale:
+        shown = "\n  ".join(stale[:15]) + (f"\n  ... and {len(stale) - 15} more" if len(stale) > 15 else "")
+        pytest.exit(f"STALE IMAGE: the tools image (built from {os.environ.get('INT3_SOURCE', 'unknown')}) "
+                    f"differs from the checkout in {len(stale)} file(s):\n  {shown}\n"
+                    "Rebuild and run: scripts/run-tests.sh backend", returncode=4)
 
 
 def provision_fixtures() -> None:

@@ -192,7 +192,16 @@ rollback was needed. Step 8 is the Store-Hermes test.
 
 ## 7. Not covered
 
-- Hermes Desktop from the Microsoft Store (MSIX) has still not been run end to end. The first partner
-  session is that test (Windows 11 22H2+ needed; the dev PC is Windows 10).
+- Hermes Desktop from the Microsoft Store (MSIX) **was** run end to end on 2026-11-27/28, on a Windows 11
+  PC against `zacklocal` on this VM, with Store build 2026.7855.419.0 (Hermes v0.23.4):
+  - 11-27 with a dev launcher;
+  - 11-28 with launcher v0.2.0 installed from its release asset.
+
+  Each time: sign in, launch (Hermes's gateway stopped and replaced), question → `search_brain` →
+  `[claim:N]` → `validate_citations`, and a cited answer. The VM audit shows `mcp_session`,
+  `memory_recall`, `search_brain` and `validate_citations`. Those runs did not repeat the propose card or
+  `int3_remember` on the Store build, and no partner has run it yet: the first partner session is still
+  the first test on a PC we don't control. Only one Store build has been tested; re-check on each Hermes
+  version bump (`LOCAL_MODE_DESIGN.md` §3.7).
 - The VM's CPU cost per recall is an estimate (section 3).
 - The backup alert still depends on `roles/monitoring.metricWriter` (unchanged).
