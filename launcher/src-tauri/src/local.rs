@@ -206,13 +206,19 @@ pub fn config_literal(v: &Value) -> String {
 }
 
 pub fn config_set(key: &str, value: &Value) -> Result<(), String> {
-    let out = hidden(
-        Command::new(hermes_cli())
-            .args(["config", "set", key, &config_literal(value)])
-            .env("HERMES_HOME", hermes_home()),
-    )
-    .output()
-    .map_err(|e| format!("could not run Hermes's config command: {e}"))?;
+    config_set_with(key, value, false)
+}
+
+fn config_set_with(key: &str, value: &Value, force: bool) -> Result<(), String> {
+    let literal = config_literal(value);
+    let mut args = vec!["config", "set"];
+    if force {
+        args.push("--force");
+    }
+    args.extend([key, literal.as_str()]);
+    let out = hidden(Command::new(hermes_cli()).args(&args).env("HERMES_HOME", hermes_home()))
+        .output()
+        .map_err(|e| format!("could not run Hermes's config command: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
@@ -220,6 +226,29 @@ pub fn config_set(key: &str, value: &Value) -> Result<(), String> {
         let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
         Err(format!("Hermes refused the setting {key}: {last}"))
     }
+}
+
+/// Replace a whole top-level section (e.g. `auxiliary`) whose new value the launcher has already merged
+/// with the user's own keys. Hermes v0.23.5 refuses a bare section key over an existing section without
+/// `--force` (hermes_cli/config_section_guard.py); older builds have no such flag, so it is passed only
+/// when Hermes asks for it.
+pub fn config_set_section(key: &str, value: &Value) -> Result<(), String> {
+    match config_set_with(key, value, false) {
+        Err(e) if e.contains("--force") => config_set_with(key, value, true),
+        other => other,
+    }
+}
+
+/// The config keys to write: the policy's, with the local-model settings laid over them when the model is
+/// on this PC, so a setting the local model forbids (an adopted login) is never written, even briefly.
+pub fn effective_config(policy: &Value, model_is_local: bool) -> Map<String, Value> {
+    let mut config = policy["config"].as_object().cloned().unwrap_or_default();
+    if model_is_local {
+        for (k, v) in policy["local_model"]["config"].as_object().into_iter().flatten() {
+            config.insert(k.clone(), v.clone());
+        }
+    }
+    config
 }
 
 pub fn hermes_version() -> String {
@@ -654,12 +683,13 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
 /// Returns the canonical workspace path and whether it is in a synced folder.
 pub fn apply(policy: &Value, brains: &Value) -> Result<(PathBuf, bool), String> {
     let home = hermes_home();
-    let config: &Map<String, Value> = policy["config"].as_object().ok_or("bad policy from the server")?;
+    policy["config"].as_object().ok_or("bad policy from the server")?;
     install_plugin(&home)?;
-    for (key, value) in config {
+    let model_is_local = local_model_base_url(&parse_config(&read_text(&home.join("config.yaml")))).is_some();
+    for (key, value) in &effective_config(policy, model_is_local) {
         config_set(key, value)?;
     }
-    apply_local_model(&home, &policy["local_model"])?;
+    pin_local_model(&home, &policy["local_model"])?;
     let soul = &policy["soul"];
     let soul_path = home.join("SOUL.md");
     // Rewritten on every launch, so a membership change shows up at the next launch.
@@ -694,9 +724,9 @@ fn parse_config(config_yaml: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// M3: when Hermes's model is served on this PC, pin every side task to it and apply the policy's
-/// local-model settings (no adopted logins). Nothing changes for a cloud model.
-fn apply_local_model(home: &Path, local: &Value) -> Result<(), String> {
+/// M3: when Hermes's model is served on this PC, pin every side task to it (its local-model settings were
+/// already laid over the policy's config by effective_config). Nothing changes for a cloud model.
+fn pin_local_model(home: &Path, local: &Value) -> Result<(), String> {
     let tasks: Vec<String> = local["aux_tasks"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
         .unwrap_or_default();
     if let Ok(mut t) = AUX_TASKS.lock() {
@@ -706,10 +736,7 @@ fn apply_local_model(home: &Path, local: &Value) -> Result<(), String> {
     let Some(base) = local_model_base_url(&cfg) else { return Ok(()) };
     let model = get(&cfg, &["model", "default"]).and_then(Value::as_str).unwrap_or("").to_string();
     if !tasks.is_empty() {
-        config_set("auxiliary", &pinned_auxiliary(&cfg, &tasks, &base, &model))?;
-    }
-    for (key, value) in local["config"].as_object().into_iter().flatten() {
-        config_set(key, value)?;
+        config_set_section("auxiliary", &pinned_auxiliary(&cfg, &tasks, &base, &model))?;
     }
     Ok(())
 }
@@ -930,6 +957,17 @@ mod tests {
         assert_eq!(local_model_base_url(&cloud), None);
         assert_eq!(aux_routes(&cloud, &tasks(&["vision"])), json!({"vision": "other"}));
         assert_eq!(local_model_base_url(&json!({"model": {"base_url": "https://llm.example.com/v1"}})), None);
+    }
+
+    #[test]
+    fn a_local_model_never_writes_an_adopted_login_even_briefly() {
+        let policy = json!({"config": {"auth.adopt_external_logins": true, "approvals.mode": "manual"},
+                            "local_model": {"aux_tasks": ["vision"], "config": {"auth.adopt_external_logins": false}}});
+        let local = effective_config(&policy, true);
+        assert_eq!(local["auth.adopt_external_logins"], json!(false));
+        assert_eq!(local["approvals.mode"], json!("manual"));
+        assert_eq!(effective_config(&policy, false)["auth.adopt_external_logins"], json!(true)); // cloud model: the company's choice
+        assert_eq!(effective_config(&json!({"config": {"a": 1}}), true)["a"], json!(1)); // an older server: nothing to lay over
     }
 
     #[test]
