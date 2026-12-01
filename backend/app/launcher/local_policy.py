@@ -43,6 +43,25 @@ MEMORY_PLUGIN = "int3"
 MCP_TOOLS = ("search_brain", "validate_citations", "propose_claim", "list_proposals",
              "approve_proposal", "reject_proposal")
 
+# M3, a model on this PC (docs/LOCAL_MODE_DESIGN.md §3.4, L4). Hermes's side tasks each pick their own
+# model; "auto" inherits the main one, but when that fails the auto chain tries OpenRouter, Nous Portal,
+# Anthropic and any API-key provider it has credentials for (agent/auxiliary_client.py:1-8 @Store
+# 2026.7946.591.0). So with a local model the launcher pins EVERY task to that same endpoint
+# (hermes_cli/config_defaults.py `auxiliary`: a task with a provider, model or base_url is pinned,
+# agent/auxiliary_task_config.py:123-139), and posture refuses any cloud credential Hermes could fall
+# back to. Re-check this list on every Hermes version bump.
+AUX_TASKS = (
+    "vision", "compression", "approval", "review", "mcp", "title_generation", "memory_query_rewrite",
+    "tts_audio_tags", "voice_chat", "triage_specifier", "kanban_decomposer", "profile_describer",
+    "goal_judge", "group_router", "curator", "monitor", "background_review", "moa_reference",
+    "moa_aggregator",
+)
+LOCAL_MODEL_CONFIG = {
+    # Never borrow the PC's Claude Code / Codex CLI login, whatever the tenant allows: with a model on
+    # this PC nothing may reach a cloud model.
+    "auth.adopt_external_logins": False,
+}
+
 SOUL_BEGIN = "<!-- int3:begin (managed by the int3 launcher; edits inside are replaced) -->"
 SOUL_END = "<!-- int3:end -->"
 SOUL_BLOCK = """## Company knowledge (int3)
@@ -93,6 +112,8 @@ def policy(mcp_url: str, allowed_sources: tuple[str, ...] | list[str] = DEFAULT_
             "telemetry.shared_metrics.offer_version": SHARED_METRICS_OFFER_VERSION,
             # Never borrow the PC's Claude Code / Codex CLI login unless the tenant allows it.
             "auth.adopt_external_logins": "personal_login" in allowed_sources,
+            # No silent second model (design §3.1): when the chosen model fails, Hermes says so.
+            "fallback_providers": [],
             "skills.inline_shell": False,
             f"mcp_servers.{MCP_SERVER_NAME}": {
                 "url": mcp_url,
@@ -113,6 +134,9 @@ def policy(mcp_url: str, allowed_sources: tuple[str, ...] | list[str] = DEFAULT_
         "mcp_server_name": MCP_SERVER_NAME,
         "memory_plugin": MEMORY_PLUGIN,
         "memory_url": memory_url,
+        # Applied only when Hermes's model is served on this PC (a loopback base_url): every side task
+        # pinned to it, plus these settings.
+        "local_model": {"aux_tasks": list(AUX_TASKS), "config": dict(LOCAL_MODEL_CONFIG)},
     }
 
 
@@ -136,6 +160,33 @@ def _in_sync_folder(path: str) -> bool:
     segments = [s.strip().lower() for s in path.replace("/", "\\").split("\\") if s.strip()]
     return any(seg == name or seg.startswith((name + " ", name + "-"))
                for seg in segments for name in SYNC_SEGMENTS)
+
+
+LOCAL_MODEL_OLD_LAUNCHER = ("this version of int3 can't check a model running on this PC. Update int3, "
+                            "or choose another model in int3 › Choose AI model")
+
+
+def _local_model_reasons(report: dict[str, Any]) -> list[str]:
+    """With a model on this PC nothing may reach a cloud model (M3): every side task on the same local
+    endpoint, no fallback model, no personal login to borrow, and no cloud credential Hermes could fall
+    back to. Fail closed: a launcher that does not report these fields is refused."""
+    if "model_local" not in report or not isinstance(report.get("cloud_credentials"), list) \
+            or not isinstance(report.get("aux_routes"), dict) or "fallback_providers_count" not in report:
+        return [LOCAL_MODEL_OLD_LAUNCHER]
+    reasons = []
+    routes = report["aux_routes"]
+    off = sorted(t for t in AUX_TASKS if routes.get(t) != "local")
+    if off:
+        reasons.append("Hermes's side tasks may use a model other than the one on this PC: " + ", ".join(off)
+                       + ". Reopen int3 to set them back")
+    if report.get("adopt_external_logins") is not False:
+        reasons.append("Hermes may borrow a Claude Code or ChatGPT login on this PC")
+    creds = sorted(str(c) for c in report["cloud_credentials"])
+    if creds:
+        reasons.append("you chose a model on this PC, but Hermes also holds cloud AI credentials it could fall "
+                       "back to (" + ", ".join(creds) + "). Remove them in Hermes's Providers settings, then "
+                       "reopen int3")
+    return reasons
 
 
 def evaluate(report: dict[str, Any], mcp_url: str,
@@ -212,7 +263,15 @@ def evaluate(report: dict[str, Any], mcp_url: str,
     if "hermes_cloud" in report and report.get("hermes_cloud") is not False:
         reasons.append(CLOUD_REASON)
 
-    if report.get("adopt_external_logins") is not False and "personal_login" not in allowed:
+    # Tolerated only when absent (a launcher older than M3 does not report it).
+    if "fallback_providers_count" in report and report.get("fallback_providers_count") != 0:
+        reasons.append("Hermes has a fallback AI model set (fallback_providers)")
+
+    local_model = report.get("model_local") is True or (
+        "model_local" not in report and "local_endpoint" in (report.get("credential_sources") or []))
+    if local_model:
+        reasons += _local_model_reasons(report)
+    elif report.get("adopt_external_logins") is not False and "personal_login" not in allowed:
         reasons.append("Hermes may reuse a personal Claude Code or ChatGPT login on this PC")
     sources = report.get("credential_sources")
     if not isinstance(sources, list):

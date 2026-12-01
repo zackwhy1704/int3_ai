@@ -390,6 +390,23 @@ skills:
   (`website/docs/integrations/providers.md:111-113`, `hermes_cli/config_defaults.py:724-736`).
   So: `auxiliary.*.provider` = the local endpoint, `fallback_providers: []`, and posture refuses the
   passages-only tool if any cloud provider key is present.
+- **Built (M3, 2026-12-01).** A model is "on this PC" when `model.base_url` is a loopback address
+  (`custom` provider: Ollama, llama.cpp, vLLM). Not covered: Hermes's built-in Local (llama.cpp)
+  runtime and LM Studio without a `base_url` in config.yaml; they count as cloud models.
+  - **Launcher.** It pins every side task in the policy's `local_model.aux_tasks`
+    (`local_policy.AUX_TASKS`: provider `custom`, the main model, its `base_url`) in one
+    `hermes config set auxiliary`. It sets `auth.adopt_external_logins: false`. Each report adds
+    `model_local`, each task's route (`local` / `inherit` / `other`), the fallback count and
+    `cloud_credentials`. These are labels only: non-empty key names in Hermes's `.env` and in the
+    environment, every `auth.json` sign-in or saved credential, and a Claude Code / Codex login file
+    while Hermes may adopt it.
+  - **Server.** With a local model, posture refuses all of these, whatever the company allows for cloud
+    models: any cloud credential, a task not routed `local`, a fallback model, or adoption on. It also
+    refuses a launcher too old to report the fields.
+  - **Everyone.** `fallback_providers: []` is now set for every local-mode user.
+  - **Login file left on the PC.** A Claude Code login file that Hermes may not adopt does not count:
+    Hermes enforces the flag at the file's only reader (`agent/anthropic_credentials.py:364`).
+  - **Re-check `AUX_TASKS` on every Hermes version bump.**
 
 ### 3.5 Messaging
 
@@ -552,6 +569,8 @@ fixed in the launcher:
   counts as alive, so an unfinished stop would pass as confirmed and Hermes could keep the old brain token.
   On each bump: run `tasklist /FI "PID eq <gateway.pid>"` against the new build and update the match and
   its test (`only_a_live_python_process_counts_as_the_gateway`) before recording the release.
+  - Checked 2026-12-01: the Store auto-updated this PC to 2026.7946.591.0 (not yet in `hermes_compat`).
+    Its gateway is still `python.exe`.
 - **M4 must revisit this.** The gateway is also the process that hosts the messaging platforms
   (`gateway/run_adapters.py:176-201`, `:1298` @v0.23.4), and Desktop attaches to it rather than owning it
   (`apps/desktop/electron/local-gateway.ts:8`, `backend-recycle.ts:10`). Today local mode configures no

@@ -331,9 +331,7 @@ pub fn credential_sources(cfg: &Value, env_text: &str, auth: &Value, adopt_exter
     }
     let mut out = std::collections::BTreeSet::new();
     if let Some(url) = get(cfg, &["model", "base_url"]).and_then(Value::as_str).filter(|u| !u.trim().is_empty()) {
-        let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_lowercase)).unwrap_or_default();
-        let local = matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1");
-        out.insert(if local { "local_endpoint" } else { "custom_endpoint" });
+        out.insert(if is_loopback_url(url) { "local_endpoint" } else { "custom_endpoint" });
     }
     let key_var = format!("{}_API_KEY", provider.to_uppercase().replace('-', "_"));
     if env_get(env_text, &key_var).is_some_and(|v| !v.is_empty()) {
@@ -359,6 +357,109 @@ pub fn credential_sources(cfg: &Value, env_text: &str, auth: &Value, adopt_exter
         out.insert("personal_login");
     }
     out.into_iter().map(str::to_string).collect()
+}
+
+/// True for a loopback model server URL (Ollama, llama.cpp, vLLM... on this PC).
+pub fn is_loopback_url(url: &str) -> bool {
+    let host = url::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(str::to_lowercase)).unwrap_or_default();
+    matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+/// The main model's base_url when it is served on this PC (M3), else None.
+pub fn local_model_base_url(cfg: &Value) -> Option<String> {
+    get(cfg, &["model", "base_url"]).and_then(Value::as_str).map(str::trim)
+        .filter(|u| !u.is_empty() && is_loopback_url(u)).map(|u| u.trim_end_matches('/').to_string())
+}
+
+/// Where each side task's model calls go, as Hermes picks it (agent/auxiliary_task_config.py:123-139):
+/// "inherit" (no provider, model or base_url: the main model, then Hermes's auto chain), "local" (pinned
+/// to the main model's own loopback endpoint), or "other".
+pub fn aux_routes(cfg: &Value, tasks: &[String]) -> Value {
+    let main = local_model_base_url(cfg);
+    let mut out = Map::new();
+    for t in tasks {
+        let s = |k: &str| get(cfg, &["auxiliary", t, k]).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let (provider, model, base) = (s("provider").to_lowercase(), s("model"), s("base_url"));
+        let route = if (provider.is_empty() || provider == "auto") && model.is_empty() && base.is_empty() {
+            "inherit"
+        } else if !base.is_empty() && main.as_deref() == Some(base.trim_end_matches('/')) {
+            "local"
+        } else {
+            "other"
+        };
+        out.insert(t.clone(), json!(route));
+    }
+    Value::Object(out)
+}
+
+/// The `auxiliary` block with every task pinned to the local model (provider custom, its model and
+/// base_url), the user's other aux settings kept. Hermes deep-merges its defaults under it on load
+/// (hermes_cli/config.py:2045), so the per-task timeouts etc. are untouched.
+pub fn pinned_auxiliary(cfg: &Value, tasks: &[String], base_url: &str, model: &str) -> Value {
+    let mut aux = get(cfg, &["auxiliary"]).and_then(Value::as_object).cloned().unwrap_or_default();
+    for t in tasks {
+        let mut block = aux.get(t).and_then(Value::as_object).cloned().unwrap_or_default();
+        block.insert("provider".into(), json!("custom"));
+        block.insert("model".into(), json!(model));
+        block.insert("base_url".into(), json!(base_url));
+        block.insert("api_key".into(), json!(""));
+        aux.insert(t.clone(), Value::Object(block));
+    }
+    Value::Object(aux)
+}
+
+/// Is an environment variable NAME a cloud AI credential Hermes could use? Names only, never values.
+fn is_cloud_credential_var(name: &str) -> bool {
+    let n = name.to_uppercase();
+    if n.starts_with("INT3_") || n.starts_with("HERMES_") {
+        return false;
+    }
+    n.ends_with("_API_KEY") || n.ends_with("_API_TOKEN") || n.ends_with("_OAUTH_TOKEN") || n.ends_with("_AUTH_TOKEN")
+        || n.ends_with("_ACCESS_TOKEN")
+        || matches!(n.as_str(), "AWS_ACCESS_KEY_ID" | "AWS_SECRET_ACCESS_KEY" | "AWS_SESSION_TOKEN" | "AWS_PROFILE"
+            | "AWS_BEARER_TOKEN_BEDROCK" | "GOOGLE_APPLICATION_CREDENTIALS" | "GITHUB_TOKEN" | "GH_TOKEN"
+            | "COPILOT_GITHUB_TOKEN")
+}
+
+/// Every cloud AI credential Hermes could fall back to, as labels (never a secret): non-empty key NAMES in
+/// Hermes's .env and in this process's environment (Hermes inherits the user's), every provider signed in
+/// or pooled in auth.json, and a Claude Code / Codex CLI login Hermes may adopt.
+pub fn cloud_credentials(env_text: &str, process_env: &[(String, String)], auth: &Value, adopt_external: bool,
+                         external_login: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for line in env_text.lines() {
+        let t = line.trim_start();
+        let t = t.strip_prefix("export ").unwrap_or(t);
+        if let Some((k, v)) = t.split_once('=') {
+            let v = v.trim().trim_matches('"').trim_matches('\'');
+            if !k.trim().starts_with('#') && is_cloud_credential_var(k.trim()) && !v.is_empty() {
+                out.insert(format!("Hermes .env {}", k.trim()));
+            }
+        }
+    }
+    for (k, v) in process_env {
+        if is_cloud_credential_var(k) && !v.trim().is_empty() {
+            out.insert(format!("environment variable {k}"));
+        }
+    }
+    for p in get(auth, &["providers"]).and_then(Value::as_object).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        out.insert(format!("Hermes sign-in {p}"));
+    }
+    if let Some(pool) = get(auth, &["credential_pool"]).and_then(Value::as_object) {
+        for (p, entries) in pool {
+            if entries.as_array().is_some_and(|a| !a.is_empty()) {
+                out.insert(format!("Hermes saved credential {p}"));
+            }
+        }
+    }
+    if adopt_external {
+        for (provider, label) in [("anthropic", "Claude Code login"), ("openai-codex", "ChatGPT (Codex) login")] {
+            if external_login(provider) {
+                out.insert(label.to_string());
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -558,6 +659,7 @@ pub fn apply(policy: &Value, brains: &Value) -> Result<(PathBuf, bool), String> 
     for (key, value) in config {
         config_set(key, value)?;
     }
+    apply_local_model(&home, &policy["local_model"])?;
     let soul = &policy["soul"];
     let soul_path = home.join("SOUL.md");
     // Rewritten on every launch, so a membership change shows up at the next launch.
@@ -579,19 +681,80 @@ pub fn apply(policy: &Value, brains: &Value) -> Result<(PathBuf, bool), String> 
     Ok((ws, synced))
 }
 
+/// The side tasks the server's policy says to pin (policy.local_model.aux_tasks), kept for the 15 s
+/// watcher's reports.
+static AUX_TASKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn aux_tasks() -> Vec<String> {
+    AUX_TASKS.lock().map(|t| t.clone()).unwrap_or_default()
+}
+
+fn parse_config(config_yaml: &str) -> Value {
+    serde_yaml::from_str::<serde_yaml::Value>(config_yaml).ok().and_then(|y| serde_json::to_value(y).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// M3: when Hermes's model is served on this PC, pin every side task to it and apply the policy's
+/// local-model settings (no adopted logins). Nothing changes for a cloud model.
+fn apply_local_model(home: &Path, local: &Value) -> Result<(), String> {
+    let tasks: Vec<String> = local["aux_tasks"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    if let Ok(mut t) = AUX_TASKS.lock() {
+        *t = tasks.clone();
+    }
+    let cfg = parse_config(&read_text(&home.join("config.yaml")));
+    let Some(base) = local_model_base_url(&cfg) else { return Ok(()) };
+    let model = get(&cfg, &["model", "default"]).and_then(Value::as_str).unwrap_or("").to_string();
+    if !tasks.is_empty() {
+        config_set("auxiliary", &pinned_auxiliary(&cfg, &tasks, &base, &model))?;
+    }
+    for (key, value) in local["config"].as_object().into_iter().flatten() {
+        config_set(key, value)?;
+    }
+    Ok(())
+}
+
+/// The M3 fields of the report: is the model on this PC, where each side task goes, how many fallback
+/// models are set, and which cloud credentials Hermes could reach (labels only).
+pub fn local_model_fields(config_yaml: &str, env_text: &str, auth_json: &str, process_env: &[(String, String)],
+                          tasks: &[String], external_login: &dyn Fn(&str) -> bool) -> Map<String, Value> {
+    let cfg = parse_config(config_yaml);
+    let auth: Value = serde_json::from_str(auth_json).unwrap_or(Value::Null);
+    let adopt = get(&cfg, &["auth", "adopt_external_logins"]).and_then(Value::as_bool).unwrap_or(true);
+    let fallback = match get(&cfg, &["fallback_providers"]) {
+        None | Some(Value::Null) => json!(0),
+        Some(Value::Array(a)) => json!(a.len()),
+        Some(_) => Value::Null, // unreadable: the server refuses
+    };
+    let mut m = Map::new();
+    m.insert("model_local".into(), json!(local_model_base_url(&cfg).is_some()));
+    m.insert("aux_routes".into(), aux_routes(&cfg, tasks));
+    m.insert("fallback_providers_count".into(), fallback);
+    m.insert("cloud_credentials".into(), json!(cloud_credentials(env_text, process_env, &auth, adopt, external_login)));
+    m
+}
+
 pub fn report(policy_mcp_name: &str, workspace_synced: bool) -> Value {
     let home = hermes_home();
-    build_report_full(
-        &read_text(&home.join("config.yaml")),
-        &read_text(&home.join(".env")),
-        &read_text(&home.join("auth.json")),
+    let (config_yaml, env_text, auth_json) =
+        (read_text(&home.join("config.yaml")), read_text(&home.join(".env")), read_text(&home.join("auth.json")));
+    let mut r = build_report_full(
+        &config_yaml,
+        &env_text,
+        &auth_json,
         installed_plugins(&home),
         policy_mcp_name,
         workspace_synced,
         &external_login_present,
         plugin_intact(&home),
         hermes_cloud(),
-    )
+    );
+    let process_env: Vec<(String, String)> = std::env::vars().collect();
+    if let Some(obj) = r.as_object_mut() {
+        obj.extend(local_model_fields(&config_yaml, &env_text, &auth_json, &process_env, &aux_tasks(),
+                                      &external_login_present));
+    }
+    r
 }
 
 /// Write (Some) or remove (None) the brain token in Hermes's .env. Never logged.
@@ -736,6 +899,65 @@ mod tests {
         assert_eq!(r["mcp_url"], "https://b.example/mcp");
         assert_eq!(r["write_safe_root"], "C:\\Users\\p\\int3-workspace");
         assert_eq!(r["workspace_synced"], false);
+    }
+
+    fn tasks(t: &[&str]) -> Vec<String> {
+        t.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_local_model_pins_every_side_task_to_its_own_endpoint() {
+        let cfg: Value = json!({"model": {"provider": "custom", "base_url": "http://127.0.0.1:11434/v1/", "default": "qwen3:1.7b"},
+                                "auxiliary": {"vision": {"timeout": 99}, "free_only": true}});
+        assert_eq!(local_model_base_url(&cfg).as_deref(), Some("http://127.0.0.1:11434/v1"));
+        let t = tasks(&["vision", "compression"]);
+        let aux = pinned_auxiliary(&cfg, &t, "http://127.0.0.1:11434/v1", "qwen3:1.7b");
+        assert_eq!(aux["vision"], json!({"timeout": 99, "provider": "custom", "model": "qwen3:1.7b",
+                                         "base_url": "http://127.0.0.1:11434/v1", "api_key": ""}));
+        assert_eq!(aux["free_only"], json!(true)); // the user's other aux settings are kept
+        let mut pinned = cfg.clone();
+        pinned["auxiliary"] = aux;
+        assert_eq!(aux_routes(&pinned, &t), json!({"vision": "local", "compression": "local"}));
+        // unpinned, pinned elsewhere, or pinned by provider only
+        let cfg2: Value = json!({"model": cfg["model"].clone(), "auxiliary": {
+            "vision": {"provider": "auto", "model": "", "base_url": ""},
+            "compression": {"provider": "openrouter"},
+            "approval": {"base_url": "http://127.0.0.1:9999/v1"}}});
+        assert_eq!(aux_routes(&cfg2, &tasks(&["vision", "compression", "approval", "mcp"])),
+                   json!({"vision": "inherit", "compression": "other", "approval": "other", "mcp": "inherit"}));
+        // a cloud model is not a local model, and nothing is "local" for it
+        let cloud: Value = json!({"model": {"provider": "anthropic"}, "auxiliary": {"vision": {"base_url": "http://127.0.0.1:11434/v1"}}});
+        assert_eq!(local_model_base_url(&cloud), None);
+        assert_eq!(aux_routes(&cloud, &tasks(&["vision"])), json!({"vision": "other"}));
+        assert_eq!(local_model_base_url(&json!({"model": {"base_url": "https://llm.example.com/v1"}})), None);
+    }
+
+    #[test]
+    fn cloud_credentials_are_names_and_labels_never_values() {
+        let env = "INT3_BRAIN_TOKEN=cb_bt_x\nHERMES_WRITE_SAFE_ROOT=C:\\w\nANTHROPIC_API_KEY=sk-secret\nOPENAI_API_KEY=\n# GEMINI_API_KEY=x\n";
+        let proc_env = vec![("OPENROUTER_API_KEY".to_string(), "or-secret".to_string()), ("PATH".into(), "x".into()),
+                            ("AWS_ACCESS_KEY_ID".into(), "".into())];
+        let auth = json!({"providers": {"nous": {}}, "credential_pool": {"anthropic": [{"source": "manual"}], "openai": []}});
+        let none = |_: &str| false;
+        let got = cloud_credentials(env, &proc_env, &auth, false, &none);
+        assert_eq!(got, vec!["Hermes .env ANTHROPIC_API_KEY", "Hermes saved credential anthropic",
+                             "Hermes sign-in nous", "environment variable OPENROUTER_API_KEY"]);
+        assert!(got.iter().all(|l| !l.contains("secret")));
+        // a login file counts only while Hermes may adopt it (Hermes enforces the flag at its only reader)
+        let claude = |p: &str| p == "anthropic";
+        assert!(cloud_credentials("", &[], &Value::Null, false, &claude).is_empty());
+        assert_eq!(cloud_credentials("", &[], &Value::Null, true, &claude), vec!["Claude Code login"]);
+    }
+
+    #[test]
+    fn the_report_carries_the_local_model_fields() {
+        let yaml = "model:\n  provider: custom\n  base_url: http://localhost:11434/v1\n  default: m\nfallback_providers: []\nauth:\n  adopt_external_logins: false\n";
+        let m = local_model_fields(yaml, "", "", &[], &tasks(&["vision"]), &|_| true);
+        assert_eq!(Value::Object(m), json!({"model_local": true, "aux_routes": {"vision": "inherit"},
+                                            "fallback_providers_count": 0, "cloud_credentials": []}));
+        let m = local_model_fields("fallback_providers:\n  - provider: openrouter\n", "", "", &[], &[], &|_| false);
+        assert_eq!((m["model_local"].clone(), m["fallback_providers_count"].clone()), (json!(false), json!(1)));
+        assert_eq!(local_model_fields("fallback_providers: oops\n", "", "", &[], &[], &|_| false)["fallback_providers_count"], Value::Null);
     }
 
     #[test]
