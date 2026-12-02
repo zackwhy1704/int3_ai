@@ -219,7 +219,7 @@ def backend_for_ingress(control, ingress_secret: str) -> str | None:
 
 def introspect(control, desktop_token: str, backend_id: str) -> dict | None:
     """(tenant_id, user_id, expires_at) for a live desktop token issued for THIS backend on a
-    live device whose identity still exists, else None."""
+    live device whose identity still exists, of a tenant that is not cancelled, else None."""
     if not desktop_token:
         return None
     return control.execute(
@@ -228,6 +228,7 @@ def introspect(control, desktop_token: str, backend_id: str) -> dict | None:
         " JOIN identities i ON i.tenant_id = d.tenant_id AND i.user_id = d.user_id"
         " JOIN user_backends b ON b.backend_id = t.backend_id"
         "  AND b.tenant_id = d.tenant_id AND b.user_id = d.user_id"
+        " JOIN tenants tn ON tn.id = d.tenant_id AND tn.cancelled_at IS NULL"
         " WHERE t.token_hash = %s AND t.kind = 'desktop' AND t.backend_id = %s"
         " AND t.revoked_at IS NULL AND t.expires_at > now() AND d.revoked_at IS NULL",
         (hash_token(desktop_token), backend_id),

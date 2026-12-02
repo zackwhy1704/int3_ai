@@ -6,7 +6,9 @@ container), never from the API process.
     python -m app.launcher.admin record-build --platform windows --package-version <observed> --release v0.22.6
     python -m app.launcher.admin cancel-tenant --tenant brindlewood
     python -m app.launcher.admin reinstate-tenant --tenant brindlewood
-    python -m app.launcher.admin purge-memories [--days 30]
+    python -m app.launcher.admin unrecorded-versions [--days 7]
+    python -m app.launcher.admin unvalidated-searches [--days 7] [--tenant brindlewood]
+    python -m app.launcher.admin purge-memories [--days 30] [--tenant brindlewood]
     python -m app.launcher.admin set-launch-mode --tenant brindlewood --mode local|hosted
     python -m app.launcher.admin set-credential-sources --tenant brindlewood api_key,local_endpoint,hermes_oauth
 
@@ -36,7 +38,7 @@ from urllib.parse import urlsplit
 
 from .. import config, migrations
 from ..tenants.admin import admin_conn
-from . import local_policy, memory, tokens
+from . import brain_auth, local_policy, memory, tokens
 
 
 def _require_secure(url: str) -> str:
@@ -98,8 +100,15 @@ def main(argv: list[str] | None = None) -> None:
     ct.add_argument("--tenant", required=True)
     rt = sub.add_parser("reinstate-tenant")
     rt.add_argument("--tenant", required=True)
+    uv = sub.add_parser("unrecorded-versions")
+    uv.add_argument("--days", type=int, default=7)
+    us = sub.add_parser("unvalidated-searches")
+    us.add_argument("--days", type=int, default=7)
+    us.add_argument("--tenant", default=None)
     pm = sub.add_parser("purge-memories")
     pm.add_argument("--days", type=int, default=None)
+    pm.add_argument("--tenant", default=None, help="only this (cancelled) tenant; required for --days below"
+                    " MEMORY_RETENTION_DAYS")
     lm = sub.add_parser("set-launch-mode")
     lm.add_argument("--tenant", required=True)
     lm.add_argument("--mode", required=True, choices=["local", "hosted"])
@@ -109,7 +118,10 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
 
     if a.cmd == "purge-memories":
-        done = memory.purge_cancelled(a.days)
+        try:
+            done = memory.purge_cancelled(a.days, a.tenant)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
         for tenant_id, n in done:
             print(f"purged {n} memor{'y' if n == 1 else 'ies'} of cancelled tenant {tenant_id}")
         print(f"{len(done)} cancelled tenant(s) past retention")
@@ -185,6 +197,29 @@ def main(argv: list[str] | None = None) -> None:
             print(f"tenant {a.tenant} cancelled at {row['cancelled_at'].isoformat()}; revoked"
                   f" {len(devices)} launcher device(s) and {invites} outstanding invite(s);"
                   f" memories purge after {config.MEMORY_RETENTION_DAYS} days")
+        elif a.cmd == "unrecorded-versions":
+            # Hermes packages local-mode launchers reported lately that record-build has not mapped to a
+            # release in hermes_compat (the Store auto-updates; each one needs testing, then record-build).
+            rows = control.execute(
+                "SELECT p.package_version, max(p.hermes_version) AS cli, count(*) AS devices,"
+                " count(DISTINCT d.tenant_id) AS tenants, max(p.reported_at) AS last_seen"
+                " FROM launcher_posture p JOIN launcher_devices d ON d.id = p.device_id"
+                " WHERE p.reported_at > now() - make_interval(days => %s) AND p.package_version <> ''"
+                " AND NOT EXISTS (SELECT 1 FROM hermes_desktop_builds b JOIN hermes_compat c ON c.release = b.release"
+                "  WHERE b.package_version = p.package_version)"
+                " GROUP BY p.package_version ORDER BY max(p.reported_at) DESC", (a.days,)).fetchall()
+            for r in rows:
+                print(f"{r['package_version']}  ({r['cli'] or 'no CLI version'}): {r['devices']} device(s),"
+                      f" {r['tenants']} tenant(s), last seen {r['last_seen']:%Y-%m-%d %H:%M}Z")
+            print(f"{len(rows)} unrecorded Hermes version(s) in the last {a.days} days"
+                  + (": test each, then record-build" if rows else ""))
+        elif a.cmd == "unvalidated-searches":
+            # Local mode: brain searches whose answer was never checked with validate_citations (counts only).
+            rows = control.execute(brain_auth.UNVALIDATED_SQL, (a.days, a.tenant, a.tenant)).fetchall()
+            for r in rows:
+                print(f"{r['tenant_id']}/{r['user_id']}: {r['unvalidated']} of {r['searches']} search(es) unvalidated")
+            print(f"{sum(r['unvalidated'] for r in rows)} unvalidated of {sum(r['searches'] for r in rows)}"
+                  f" local-mode search(es) in the last {a.days} days")
         elif a.cmd == "reinstate-tenant":
             t = _tenant(control, a.tenant)
             if t["cancelled_at"] is None:

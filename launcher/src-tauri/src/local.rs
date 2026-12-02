@@ -758,6 +758,18 @@ pub fn local_model_fields(config_yaml: &str, env_text: &str, auth_json: &str, pr
     m.insert("aux_routes".into(), aux_routes(&cfg, tasks));
     m.insert("fallback_providers_count".into(), fallback);
     m.insert("cloud_credentials".into(), json!(cloud_credentials(env_text, process_env, &auth, adopt, external_login)));
+    // Hermes's documented switches for its background model-list / update fetches, as Hermes reads them
+    // (missing = its default: on, 24 h, on). An unreadable config reports nulls, which the server refuses.
+    let fetches = if cfg.is_null() {
+        json!({"model_catalog": null, "plugin_update_check_hours": null, "update_check": null})
+    } else {
+        json!({
+            "model_catalog": get(&cfg, &["model_catalog", "enabled"]).and_then(Value::as_bool).unwrap_or(true),
+            "plugin_update_check_hours": get(&cfg, &["plugins", "auto_update_check_hours"]).and_then(Value::as_f64).unwrap_or(24.0) as i64,
+            "update_check": get(&cfg, &["updates", "check"]).and_then(Value::as_bool).unwrap_or(true),
+        })
+    };
+    m.insert("network_fetches".into(), fetches);
     m
 }
 
@@ -794,17 +806,31 @@ pub fn set_token(token: Option<&str>) -> Result<(), String> {
     write_atomic(&env_path, &env_with(&text, TOKEN_KEY, token)).map_err(|e| format!("cannot update Hermes's .env: {e}"))
 }
 
-/// Newest modification time of what the report reads: config.yaml, .env and the plugins folder.
-pub fn watched_stamp() -> Option<std::time::SystemTime> {
+/// A digest of the CONTENT of what the report reads: config.yaml, .env, auth.json, the plugins folder's
+/// entries, the int3 plugin's files and connections.json. Content, not modification times, so a file put
+/// back with an older timestamp (a restored backup) still counts as a change. Change detection only (not a
+/// security hash); nothing here is logged.
+pub fn watched_digest() -> u64 {
     let home = hermes_home();
     let plugin = home.join("plugins").join(PLUGIN_NAME);
-    let mut paths = vec![home.join("config.yaml"), home.join(".env"), home.join("auth.json"), home.join("plugins"),
+    let mut files = vec![home.join("config.yaml"), home.join(".env"), home.join("auth.json"),
                          plugin.join("__init__.py"), plugin.join("plugin.yaml")];
-    paths.extend(registry_dirs().iter().map(|d| d.join(crate::registry::FILE_NAME)));
-    paths
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-        .max()
+    files.extend(registry_dirs().iter().map(|d| d.join(crate::registry::FILE_NAME)));
+    digest_of(&files, &installed_plugins(&home))
+}
+
+pub fn digest_of(files: &[PathBuf], plugin_dirs: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in files {
+        p.hash(&mut h);
+        match std::fs::read(p) {
+            Ok(bytes) => bytes.hash(&mut h),
+            Err(_) => "<missing>".hash(&mut h),
+        }
+    }
+    plugin_dirs.hash(&mut h);
+    h.finish()
 }
 
 /// The files in HERMES_HOME that name the gateway's process: `gateway.pid` and `gateway.lock`
@@ -960,6 +986,24 @@ mod tests {
     }
 
     #[test]
+    fn the_watcher_sees_content_changes_even_with_an_older_timestamp() {
+        let dir = std::env::temp_dir().join(format!("int3-digest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("auth.json");
+        std::fs::write(&f, "{}").unwrap();
+        let files = vec![f.clone(), dir.join("missing.yaml")];
+        let before = digest_of(&files, &[]);
+        let old = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::fs::write(&f, r#"{"credential_pool":{"anthropic":[{}]}}"#).unwrap();
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(old - std::time::Duration::from_secs(86_400)).unwrap();
+        assert_ne!(digest_of(&files, &[]), before); // a restored file, timestamp in the past
+        std::fs::write(&f, "{}").unwrap();
+        assert_eq!(digest_of(&files, &[]), before);
+        assert_ne!(digest_of(&files, &["evil".into()]), before); // a new plugin folder
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_local_model_never_writes_an_adopted_login_even_briefly() {
         let policy = json!({"config": {"auth.adopt_external_logins": true, "approvals.mode": "manual"},
                             "local_model": {"aux_tasks": ["vision"], "config": {"auth.adopt_external_logins": false}}});
@@ -989,10 +1033,14 @@ mod tests {
 
     #[test]
     fn the_report_carries_the_local_model_fields() {
-        let yaml = "model:\n  provider: custom\n  base_url: http://localhost:11434/v1\n  default: m\nfallback_providers: []\nauth:\n  adopt_external_logins: false\n";
+        let yaml = "model:\n  provider: custom\n  base_url: http://localhost:11434/v1\n  default: m\nfallback_providers: []\nauth:\n  adopt_external_logins: false\nmodel_catalog:\n  enabled: false\nplugins:\n  auto_update_check_hours: 0\nupdates:\n  check: false\n";
         let m = local_model_fields(yaml, "", "", &[], &tasks(&["vision"]), &|_| true);
         assert_eq!(Value::Object(m), json!({"model_local": true, "aux_routes": {"vision": "inherit"},
-                                            "fallback_providers_count": 0, "cloud_credentials": []}));
+                                            "fallback_providers_count": 0, "cloud_credentials": [],
+                                            "network_fetches": {"model_catalog": false, "plugin_update_check_hours": 0, "update_check": false}}));
+        // Hermes's defaults when the keys are missing: every fetch on
+        let d = local_model_fields("model:\n  provider: custom\n", "", "", &[], &[], &|_| false);
+        assert_eq!(d["network_fetches"], json!({"model_catalog": true, "plugin_update_check_hours": 24, "update_check": true}));
         let m = local_model_fields("fallback_providers:\n  - provider: openrouter\n", "", "", &[], &[], &|_| false);
         assert_eq!((m["model_local"].clone(), m["fallback_providers_count"].clone()), (json!(false), json!(1)));
         assert_eq!(local_model_fields("fallback_providers: oops\n", "", "", &[], &[], &|_| false)["fallback_providers_count"], Value::Null);

@@ -292,7 +292,8 @@ INSERT INTO hermes_compat (release, state, local_state, registry_version, is_bac
     ('v0.21.7', 'untested',  'untested',  2, false, 'previous pin; desktop not tested against the v0.22.6 backend'),
     ('v0.23.1', 'untested',  'untested',  2, false, 'local mode validated (M1/M2, from source); hosted desktop not tested'),
     ('v0.23.3', 'untested',  'supported', 2, false, 'local mode validated live 2026-11-24 (from source); refuses the brain while a Hermes Cloud agent is connected (design §3.7)'),
-    ('v0.23.4', 'untested',  'supported', 2, false, 'local mode validated live 2026-11-27 (Store build)')
+    ('v0.23.4', 'untested',  'supported', 2, false, 'local mode validated live 2026-11-27 (Store build)'),
+    ('v0.23.5', 'untested',  'untested',  2, false, 'Store 2026.7946.591.0 (auto-updated 2026-12-01)')
 ON CONFLICT (release) DO NOTHING;
 
 -- BYOK key-entry link minted from the launcher by a tenant admin. Same NOLOGIN key_writer owner
@@ -381,3 +382,9 @@ CREATE TABLE IF NOT EXISTS memory_audit (
     count      int NOT NULL,
     actor      text NOT NULL CHECK (actor IN ('user', 'assistant', 'retention', 'operator'))
 );
+
+-- v6: the installed Hermes package version on every local posture report (admin `unrecorded-versions`),
+-- and, on brain-token search rows, whether a validate_citations for that retrieval followed
+-- (NULL = not applicable; false = the answer built on this search was never validated).
+ALTER TABLE launcher_posture ADD COLUMN IF NOT EXISTS package_version text NOT NULL DEFAULT '';
+ALTER TABLE brain_audit ADD COLUMN IF NOT EXISTS validated boolean;

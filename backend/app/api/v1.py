@@ -42,7 +42,7 @@ from .. import llm
 from ..auth.principal import Principal, v1_principal
 from ..db import control_conn
 from ..embed import embed_query
-from ..launcher.brain_auth import record_for
+from ..launcher.brain_auth import VALIDATE_NEXT, model_is_local, record_for
 from ..rerank import rerank as _rerank
 
 log = logging.getLogger("v1")
@@ -78,6 +78,8 @@ class SearchResult(BaseModel):
 class SearchResponse(BaseModel):
     results: list[SearchResult]
     retrieval_id: str  # UUID for use with POST /v1/validate
+    # Local mode, model on the user's PC (M3): the next thing the model must do with these results.
+    next_step: str | None = None
 
 
 class Claim(BaseModel):
@@ -307,8 +309,14 @@ def search(
 
     # Record the retrieval in the CONTROL DB (not the tenant DB).
     rid = _record_retrieval(p.session_id, p.tenant_id, all_claim_ids, all_chunk_ids)
-    record_for(p, "search_brain", query=body.query, retrieval_id=rid, claim_ids=all_claim_ids)
-    return SearchResponse(results=results, retrieval_id=rid)
+    # Local mode (brain token): every search that returned claims is "unvalidated" until a
+    # validate_citations for this retrieval follows (brain_audit.validated). A model on the user's PC
+    # is also told so in the result itself; it may still skip the call, but the audit shows it.
+    via_brain = getattr(p, "via", None) == "brain"
+    record_for(p, "search_brain", query=body.query, retrieval_id=rid, claim_ids=all_claim_ids,
+               **({"validated": False} if via_brain else {}))
+    next_step = VALIDATE_NEXT if via_brain and model_is_local(p.device_id) else None
+    return SearchResponse(results=results, retrieval_id=rid, next_step=next_step)
 
 
 # ---------------------------------------------------------------------------
@@ -523,8 +531,9 @@ def validate(
         else:
             invalid.append(cid)
 
+    # validated=true: this retrieval's answer was checked (brain_auth.UNVALIDATED_SQL pairs it with the search).
     record_for(p, "validate_citations", retrieval_id=body.retrieval_id, claim_ids=valid,
-               invalid_ids=invalid)
+               invalid_ids=invalid, validated=True)
     return ValidateResponse(valid=valid, invalid=invalid)
 
 

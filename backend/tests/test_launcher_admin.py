@@ -88,14 +88,14 @@ def test_control_migrations_are_applied_by_migrate_and_required_by_the_commands(
             for v in (1, 2, 3):
                 migrations.record(c, v)
         msg = _refused("set-launch-mode", "--tenant", TENANT, "--mode", "local")
-        assert msg.startswith("the control database is at v3; this code needs v5.") and "migrate" in msg
+        assert msg.startswith(f"the control database is at v3; this code needs v{migrations.CONTROL_VERSION}.") and "migrate" in msg
         assert "control database is at v3" in _refused("set-credential-sources", "--tenant", TENANT, "api_key")
         assert _tenant()["launch_mode"] == "hosted"
 
         tenants_admin.migrate()
-        assert "migrated control: v3 -> v5" in capsys.readouterr().out
+        assert f"migrated control: v3 -> v{migrations.CONTROL_VERSION}" in capsys.readouterr().out
         with admin_conn(config.CONTROL_DB) as c:
-            assert migrations.current(c) == migrations.CONTROL_VERSION == 5
+            assert migrations.current(c) == migrations.CONTROL_VERSION == 6
             check = c.execute("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint"
                               " WHERE conname = 'brain_audit_outcome_check'").fetchone()["d"]
             assert "'not_found'" in check
@@ -127,7 +127,7 @@ def test_control_v5_adds_local_state_once_and_keeps_an_operators_later_change(ca
             for v in (1, 2, 3, 4):
                 migrations.record(c, v)
         tenants_admin.migrate()
-        assert "migrated control: v4 -> v5" in capsys.readouterr().out
+        assert f"migrated control: v4 -> v{migrations.CONTROL_VERSION}" in capsys.readouterr().out
         local = _local_states()
         assert local["v0.23.3"] == local["v0.23.4"] == "supported"
         assert local["v0.23.1"] == local["v0.22.6"] == local["v0.21.7"] == "untested"
@@ -152,3 +152,24 @@ def test_record_build_reports_both_verdicts(capsys):
                "--release", "v0.23.4")
     assert out.strip() == ("recorded windows Hermes Desktop 2026.7855.419.0 = v0.23.4"
                            " (launcher will report: hosted untested, local supported)")
+
+def test_control_v6_adds_the_package_version_and_the_validated_flag(capsys):
+    def columns():
+        with admin_conn(config.CONTROL_DB) as c:
+            return {(r["table_name"], r["column_name"]) for r in c.execute(
+                "SELECT table_name, column_name FROM information_schema.columns"
+                " WHERE (table_name, column_name) IN (('launcher_posture', 'package_version'), ('brain_audit', 'validated'))")}
+    try:
+        with admin_conn(config.CONTROL_DB) as c:
+            c.execute("ALTER TABLE launcher_posture DROP COLUMN package_version")
+            c.execute("ALTER TABLE brain_audit DROP COLUMN validated")
+            c.execute("DELETE FROM schema_migrations WHERE version > 5")
+            for v in (1, 2, 3, 4, 5):
+                migrations.record(c, v)
+        assert columns() == set()
+        tenants_admin.migrate()
+        assert "migrated control: v5 -> v6" in capsys.readouterr().out
+        assert columns() == {("launcher_posture", "package_version"), ("brain_audit", "validated")}
+    finally:
+        tenants_admin.migrate()
+        capsys.readouterr()

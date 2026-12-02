@@ -299,6 +299,8 @@ def local_policy_route(p: Principal = Depends(launcher_principal)) -> dict:
 
 class PostureReport(BaseModel):
     hermes_version: str = Field(default="", max_length=64)
+    # The installed Hermes package (MSIX) version, what record-build keys on. Older launchers send none.
+    package_version: str = Field(default="", max_length=64, pattern=r"^[0-9A-Za-z.\-]*$")
     report: dict
 
 
@@ -318,12 +320,12 @@ def local_posture(body: PostureReport, p: Principal = Depends(launcher_principal
     signed_out = local_policy.hermes_cloud_detected(body.report)
     with control_conn() as control:
         control.execute(
-            "INSERT INTO launcher_posture (device_id, reported_at, hermes_version, report, ok, reasons)"
-            " VALUES (%s, now(), %s, %s, %s, %s)"
+            "INSERT INTO launcher_posture (device_id, reported_at, hermes_version, package_version, report, ok,"
+            " reasons) VALUES (%s, now(), %s, %s, %s, %s, %s)"
             " ON CONFLICT (device_id) DO UPDATE SET reported_at = now(),"
-            " hermes_version = EXCLUDED.hermes_version, report = EXCLUDED.report,"
-            " ok = EXCLUDED.ok, reasons = EXCLUDED.reasons",
-            (_device_id(p), body.hermes_version, json.dumps(body.report), ok, reasons),
+            " hermes_version = EXCLUDED.hermes_version, package_version = EXCLUDED.package_version,"
+            " report = EXCLUDED.report, ok = EXCLUDED.ok, reasons = EXCLUDED.reasons",
+            (_device_id(p), body.hermes_version, body.package_version, json.dumps(body.report), ok, reasons),
         )
         if signed_out:
             tokens.revoke_device(control, _device_id(p))

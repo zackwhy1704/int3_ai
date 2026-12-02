@@ -113,14 +113,21 @@ def delete_all(conn, user_id: str) -> int:
     return conn.execute("DELETE FROM user_memories WHERE user_id = %s", (user_id,)).rowcount
 
 
-def purge_cancelled(days: int | None = None) -> list[tuple[str, int]]:
-    """Delete every memory of tenants cancelled more than ``days`` ago (default MEMORY_RETENTION_DAYS).
-    Returns (tenant_id, rows_deleted) per tenant touched. Run by the operator CLI / a daily timer."""
+def purge_cancelled(days: int | None = None, tenant: str | None = None) -> list[tuple[str, int]]:
+    """Delete every memory of tenants cancelled more than ``days`` ago (default MEMORY_RETENTION_DAYS),
+    or only of ``tenant``. A window shorter than MEMORY_RETENTION_DAYS needs a named tenant, so a test
+    or a typo can never purge every cancelled company early. Returns (tenant_id, rows_deleted) per
+    tenant touched. Run by the operator CLI / a daily timer."""
     days = config.MEMORY_RETENTION_DAYS if days is None else days
+    if days < 0:
+        raise ValueError("days must be 0 or more")
+    if days < config.MEMORY_RETENTION_DAYS and tenant is None:
+        raise ValueError(f"a window shorter than {config.MEMORY_RETENTION_DAYS} days needs --tenant")
     with control_conn() as control:
         due = [r["id"] for r in control.execute(
             "SELECT id FROM tenants WHERE cancelled_at IS NOT NULL"
-            " AND cancelled_at < now() - make_interval(days => %s) ORDER BY id", (days,)).fetchall()]
+            " AND cancelled_at < now() - make_interval(days => %s)"
+            " AND (%s::text IS NULL OR id = %s) ORDER BY id", (days, tenant, tenant)).fetchall()]
     out = []
     for tenant_id in due:
         with tenant_conn(tenant_id) as conn:

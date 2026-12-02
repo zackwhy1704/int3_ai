@@ -213,8 +213,16 @@ expires invites not yet used; from then on sign-in, refresh and every launcher a
 refused). A purged memory stays in backups until they expire, so the worst case is 30 + 30 days. Run by
 hand: `sudo systemctl start int3-purge-memories; sudo journalctl -u int3-purge-memories`.
 
-`purge-memories --days N` purges every tenant cancelled more than N days ago, not one tenant: before using a
-short N by hand, check `select id, cancelled_at from tenants where cancelled_at is not null`.
+`purge-memories --days N` purges every tenant cancelled more than N days ago. A window shorter than
+`MEMORY_RETENTION_DAYS` is refused unless `--tenant T` names the one tenant to purge (a test, or a company
+that asked for early deletion): `purge-memories --days 0 --tenant T`.
+
+Local-mode checks (counts only, no content):
+- `app.launcher.admin unrecorded-versions [--days 7]`: Hermes packages that launchers reported in their
+  posture checks but `record-build` has not mapped to a release. The Store auto-updates Hermes; test each
+  one, then `record-build`.
+- `app.launcher.admin unvalidated-searches [--days 7] [--tenant T]`: brain searches whose answer was never
+  checked with `validate_citations` (per user). A model on the user's PC is told to validate, but may not.
 
 A cancelled company that comes back: `app.launcher.admin reinstate-tenant --tenant T`. It clears the
 cancellation only. Every device stays signed out and old invites stay expired, so invite each user again.

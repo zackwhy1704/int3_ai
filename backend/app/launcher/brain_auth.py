@@ -60,16 +60,18 @@ def _route(request: Request) -> str | None:
 
 
 def record(tenant_id: str, user_id: str, device_id, tool: str, *, query: str | None = None,
-           retrieval_id: str | None = None, claim_ids=(), invalid_ids=(), outcome: str = "ok") -> None:
+           retrieval_id: str | None = None, claim_ids=(), invalid_ids=(), outcome: str = "ok",
+           validated: bool | None = None) -> None:
     """Append one brain_audit row. Never raises into the request: an audit failure is logged loudly
-    and the call itself is refused by the caller's own error path only if it was the gate."""
+    and the call itself is refused by the caller's own error path only if it was the gate.
+    ``validated`` (search rows): False until a validate_citations for the same retrieval follows."""
     try:
         with control_conn() as control:
             control.execute(
                 "INSERT INTO brain_audit (tenant_id, user_id, device_id, tool, query, retrieval_id,"
-                " claim_ids, invalid_ids, outcome) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                " claim_ids, invalid_ids, outcome, validated) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (tenant_id, user_id, device_id, tool, (query or "")[:2000] or None, retrieval_id,
-                 list(claim_ids), list(invalid_ids), outcome),
+                 list(claim_ids), list(invalid_ids), outcome, validated),
             )
     except Exception:  # audit must be visible in logs, never silently lost
         log.exception("brain_audit write failed for %s/%s %s", tenant_id, user_id, tool)
@@ -82,6 +84,31 @@ def record_for(p: Principal, tool: str, **kw) -> None:
     ``outcome`` given here (e.g. "empty") applies only if the handler returns normally."""
     if p.via == "brain":
         p.audit = {"tool": tool, **kw}
+
+
+def model_is_local(device_id) -> bool:
+    """The device's latest setup report says Hermes's model runs on that PC (M3)."""
+    with control_conn() as control:
+        row = control.execute("SELECT report->>'model_local' AS m FROM launcher_posture WHERE device_id = %s",
+                              (device_id,)).fetchone()
+    return bool(row and row["m"] == "true")
+
+
+VALIDATE_NEXT = ("Before you answer: call validate_citations with this retrieval_id and every claim id you "
+                 "cite, and drop any id it reports as invalid. An answer without that check is recorded as "
+                 "unvalidated.")
+
+
+# brain_audit stays append-only (the app role may only INSERT): a search row says validated=false ("an
+# answer built on this needs validation"), a validate_citations row for the same retrieval says
+# validated=true, and an answer is unvalidated when its search has no such row (UNVALIDATED_SQL).
+UNVALIDATED_SQL = (
+    "SELECT s.tenant_id, s.user_id, count(*) AS searches,"
+    " count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM brain_audit v WHERE v.tool = 'validate_citations'"
+    "   AND v.validated AND v.retrieval_id = s.retrieval_id AND v.tenant_id = s.tenant_id)) AS unvalidated"
+    " FROM brain_audit s WHERE s.tool = 'search_brain' AND s.validated IS false"
+    " AND s.at > now() - make_interval(days => %s) AND (%s::text IS NULL OR s.tenant_id = %s)"
+    " GROUP BY 1, 2 ORDER BY 1, 2")
 
 
 def outcome_of(exc: BaseException) -> str:

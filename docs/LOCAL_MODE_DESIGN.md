@@ -571,6 +571,25 @@ fixed in the launcher:
   its test (`only_a_live_python_process_counts_as_the_gateway`) before recording the release.
   - Checked 2026-12-01: the Store auto-updated this PC to 2026.7946.591.0 (not yet in `hermes_compat`).
     Its gateway is still `python.exe`.
+- **Network with a model on this PC (M3): what Hermes still fetches.** Hermes has no general offline
+  switch. Searched at Store 2026.7946.591.0 (v0.23.5) for `offline`, `HERMES_OFFLINE` and `NO_NETWORK`:
+  none in the agent payload.
+  - **Switched off by the launcher** (documented keys in `hermes_cli/config_defaults.py`, posture
+    requires them):
+    - `model_catalog.enabled: false` (`:1984-1986`): the curated OpenRouter / Nous model-list manifest
+      from `hermes-agent.nousresearch.com`;
+    - `plugins.auto_update_check_hours: 0` (`:1671`): the plugin update check;
+    - `updates.check: false` (`:2293-2295`): passive version checks.
+  - **No setting exists, so these still go out:**
+    - the live plugin catalog, `hermes-agent.nousresearch.com/docs/api/plugin-catalog.json`, redirected to
+      `nousresearch.github.io` (`hermes_cli/plugin_catalog.py:40,444`, 6 h cache);
+    - models.dev (`config_defaults.py:2012`, URL override only).
+
+    Neither is a model API, and neither request carries a question, an answer or company data.
+  - **Not fetched with a local model.** The OpenRouter `/api/v1/models` capability lookup
+    (`hermes_cli/models_reasoning_caps.py:272`) runs only for an OpenRouter base URL
+    (`agent/reasoning_params.py:108-115`).
+  - **Re-check these keys on every Hermes version bump.**
 - **M4 must revisit this.** The gateway is also the process that hosts the messaging platforms
   (`gateway/run_adapters.py:176-201`, `:1298` @v0.23.4), and Desktop attaches to it rather than owning it
   (`apps/desktop/electron/local-gateway.ts:8`, `backend-recycle.ts:10`). Today local mode configures no

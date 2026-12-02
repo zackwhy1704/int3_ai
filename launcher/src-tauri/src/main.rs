@@ -257,7 +257,7 @@ async fn launch_local(app: tauri::AppHandle, session: State<'_, Session>, restar
         )));
     }
     let mcp_name = policy["mcp_server_name"].as_str().unwrap_or("int3_brain").to_string();
-    let verdict = report_posture(&session, &mcp_name, synced).await?;
+    let verdict = report_posture(&session, &mcp_name, synced, &install.version).await?;
     if verdict["signed_out"] == true {
         forget_device(&session).await;
         return Err(fail(format!("int3 couldn't set up Hermes safely: {}", join_reasons(&verdict))));
@@ -269,7 +269,7 @@ async fn launch_local(app: tauri::AppHandle, session: State<'_, Session>, restar
     let grant = session.authed(Method::POST, "/launcher/local/launch", None).await.map_err(err)?;
     local::set_token(grant["brain_token"].as_str()).map_err(fail)?;
     hermes::start(&install).map_err(|e| fail(format!("could not start Hermes: {e}")))?;
-    start_watch(app, mcp_name);
+    start_watch(app, mcp_name, install.version.clone());
     Ok(json!({
         "launched": true,
         "mode": "local",
@@ -288,8 +288,11 @@ async fn forget_device(session: &Session) {
     let _ = save_server(None);
 }
 
-async fn report_posture(session: &Session, mcp_name: &str, synced: bool) -> Result<Value, Value> {
-    let body = json!({"hermes_version": local::hermes_version(), "report": local::report(mcp_name, synced)});
+/// Every posture report carries the Hermes version: the CLI's version line and the installed package's
+/// version (what record-build and the server's `unrecorded-versions` key on).
+async fn report_posture(session: &Session, mcp_name: &str, synced: bool, package_version: &str) -> Result<Value, Value> {
+    let body = json!({"hermes_version": local::hermes_version(), "package_version": package_version,
+                      "report": local::report(mcp_name, synced)});
     session.authed(Method::POST, "/launcher/local/posture", Some(body)).await.map_err(err)
 }
 
@@ -299,30 +302,42 @@ fn join_reasons(verdict: &Value) -> String {
 
 /// While the launcher runs, re-report whenever Hermes's config, .env or plugins change, so the brain
 /// stops answering soon after the setup is weakened (it checks the latest verdict on every call).
-fn start_watch(app: tauri::AppHandle, mcp_name: String) {
+fn start_watch(app: tauri::AppHandle, mcp_name: String, package_version: String) {
     use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Emitter;
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        let mut last = local::watched_stamp();
+        // Content, not modification times: a file put back with an older timestamp (a restored backup) is a
+        // change too.
+        let mut last = local::watched_digest();
+        let mut refused = false;
         loop {
             tokio_sleep(15).await;
             let session = app.state::<Session>();
             if !session.has_refresh() {
                 break;
             }
-            let now = local::watched_stamp();
+            let now = local::watched_digest();
             if now != last {
                 last = now;
                 let synced = local::prepare_workspace(&local::workspace("int3-workspace")).map(|(_, s)| s).unwrap_or(true);
-                if let Ok(verdict) = report_posture(&session, &mcp_name, synced).await {
+                if let Ok(verdict) = report_posture(&session, &mcp_name, synced, &package_version).await {
                     if verdict["signed_out"] == true {
                         forget_device(&session).await;
-                        use tauri::Emitter;
                         let _ = app.emit("int3-signed-out", join_reasons(&verdict)); // the page shows why, now
                         break;
+                    }
+                    // The brain stops at once on a refused report; the page says why, and says so again
+                    // when a later report is good (the brain answers again without a new launch).
+                    if verdict["ok"] != true {
+                        refused = true;
+                        let _ = app.emit("int3-posture-refused", join_reasons(&verdict));
+                    } else if refused {
+                        refused = false;
+                        let _ = app.emit("int3-posture-ok", ());
                     }
                 }
             }

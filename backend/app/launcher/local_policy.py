@@ -60,7 +60,17 @@ LOCAL_MODEL_CONFIG = {
     # Never borrow the PC's Claude Code / Codex CLI login, whatever the tenant allows: with a model on
     # this PC nothing may reach a cloud model.
     "auth.adopt_external_logins": False,
+    # Background fetches Hermes documents a switch for (hermes_cli/config_defaults.py @Store
+    # 2026.7946.591.0): the curated OpenRouter / Nous Portal model-list manifest (:1984-1986), the plugin
+    # update check (:1671, 0 = off) and passive version checks (:2293-2295). Hermes has NO switch for its
+    # live plugin catalog (plugin_catalog.py:40,444; 6 h cache) or models.dev (:2012, URL only): those
+    # still go out (design §3.7).
+    "model_catalog.enabled": False,
+    "plugins.auto_update_check_hours": 0,
+    "updates.check": False,
 }
+# What the launcher reports for those three (report["network_fetches"]) when they are set as above.
+LOCAL_MODEL_FETCHES = {"model_catalog": False, "plugin_update_check_hours": 0, "update_check": False}
 
 SOUL_BEGIN = "<!-- int3:begin (managed by the int3 launcher; edits inside are replaced) -->"
 SOUL_END = "<!-- int3:end -->"
@@ -171,9 +181,15 @@ def _local_model_reasons(report: dict[str, Any]) -> list[str]:
     endpoint, no fallback model, no personal login to borrow, and no cloud credential Hermes could fall
     back to. Fail closed: a launcher that does not report these fields is refused."""
     if "model_local" not in report or not isinstance(report.get("cloud_credentials"), list) \
-            or not isinstance(report.get("aux_routes"), dict) or "fallback_providers_count" not in report:
+            or not isinstance(report.get("aux_routes"), dict) or "fallback_providers_count" not in report \
+            or not isinstance(report.get("network_fetches"), dict):
         return [LOCAL_MODEL_OLD_LAUNCHER]
     reasons = []
+    fetches = report["network_fetches"]
+    on = sorted(k for k, v in LOCAL_MODEL_FETCHES.items() if fetches.get(k) != v)
+    if on:
+        reasons.append("Hermes's background downloads of model lists or updates are switched back on ("
+                       + ", ".join(on) + "). Reopen int3 to switch them off")
     routes = report["aux_routes"]
     off = sorted(t for t in AUX_TASKS if routes.get(t) != "local")
     if off:

@@ -22,7 +22,8 @@ TENANT_VERSION = 5
 # v3: tenants.cancelled_at + memory_audit (local mode M2).
 # v4: brain_audit.outcome allows 'not_found' (the audit row is written after the handler).
 # v5: hermes_compat.local_state (a local-mode verdict per release, separate from the hosted `state`).
-CONTROL_VERSION = 5
+# v6: launcher_posture.package_version and brain_audit.validated (local-mode citations).
+CONTROL_VERSION = 6
 
 
 def ensure_table(conn) -> None:

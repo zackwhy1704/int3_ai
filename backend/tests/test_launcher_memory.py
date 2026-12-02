@@ -194,6 +194,29 @@ def test_cancelled_tenant_stops_now_and_purges_after_retention(client, local_ten
     assert (last["action"], last["count"], last["actor"]) == ("purge", 1, "retention")
 
 
+def test_a_short_purge_window_needs_a_named_tenant(client, local_tenant, capsys):
+    brain, _ = _brain_token(client, "priya")
+    _save(client, brain, SECRET_FACT)
+    with admin_conn(config.CONTROL_DB) as c:
+        c.execute("UPDATE tenants SET cancelled_at = now() - interval '1 minute' WHERE id = %s", (TENANT,))
+    # below the retention window without --tenant: refused, nothing deleted
+    with pytest.raises(ValueError, match="needs --tenant"):
+        memory.purge_cancelled(days=0)
+    with pytest.raises(SystemExit, match="needs --tenant"):
+        admin.main(["purge-memories", "--days", "0"])
+    assert _count() == 1
+    # another tenant named: this one is untouched
+    assert memory.purge_cancelled(days=0, tenant="hollowmere") == []
+    assert _count() == 1
+    # this tenant named: purged and audited
+    admin.main(["purge-memories", "--days", "0", "--tenant", TENANT])
+    assert f"purged 1 memory of cancelled tenant {TENANT}" in capsys.readouterr().out
+    assert _count() == 0
+    assert (_memory_audit()[-1]["action"], _memory_audit()[-1]["count"]) == ("purge", 1)
+    with pytest.raises(ValueError):
+        memory.purge_cancelled(days=-1, tenant=TENANT)
+
+
 def test_a_cancelled_tenant_cannot_sign_in_refresh_or_open_the_app(client, local_tenant):
     """Cancelled = no access by any door, not only the brain token: an invite minted before the cancel,
     a launcher session that is still open, its refresh token, and new invites are all refused."""

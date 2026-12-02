@@ -56,6 +56,23 @@ int3 does **not** let Hermes reuse a login it finds on the PC, such as a persona
 (Codex) sign-in, unless your company has allowed it. If Hermes picks one up, int3 stops the company brain
 and tells you to choose another model.
 
+### A model running on this PC (experimental in the pilot)
+
+You can run the AI model on your own PC (for example with Ollama), so your questions and the company
+passages never go to an AI provider. In the pilot this is **experimental**, and it needs a PC with a
+capable graphics card (GPU):
+
+- **It is slow without a GPU.** We measured qwen3:4b on an office PC without a usable GPU (Intel Core
+  i3-10100T, 16 GB): one question took **71 minutes**. A smaller model (qwen3:1.7b) was faster but couldn't
+  use the company brain's tools reliably.
+- **Answers are checked differently.** A cloud model gets help from int3 to cite its sources; a model on
+  your PC is asked to check its own citations, and int3 records any answer where it didn't.
+- **int3 keeps Hermes from reaching cloud models.** It points all of Hermes's background AI tasks at your
+  model, turns off fallback models and the background model-list and update downloads Hermes lets us switch
+  off, and stops the company brain if Hermes holds any cloud AI key or sign-in, even one you added later.
+- **Some downloads can't be switched off:** Hermes still fetches its plugin list and a public list of model
+  facts (models.dev). These carry no questions, answers or company data.
+
 ## What the assistant can see on this PC
 
 - **It can save files only in your int3 workspace** (`int3-workspace` in your user folder). That folder

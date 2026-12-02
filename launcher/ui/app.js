@@ -74,6 +74,20 @@ window.__TAURI__.event.listen('int3-signed-out', ev => {
   $('signin-error').hidden = false
 })
 
+// The background check found Hermes's setup changed and the server refused it: the brain has stopped.
+window.__TAURI__.event.listen('int3-posture-refused', ev => {
+  const msg = $('launch-msg')
+  msg.hidden = false
+  msg.className = 'notice error'
+  msg.textContent = `The company brain has stopped: ${String(ev.payload || 'Hermes\'s setup changed')}. Fix it, or click Launch Hermes to set Hermes up again.`
+})
+window.__TAURI__.event.listen('int3-posture-ok', () => {
+  const msg = $('launch-msg')
+  msg.hidden = false
+  msg.className = 'notice'
+  msg.textContent = 'Hermes\'s setup is fine again; the company brain is back.'
+})
+
 function text(el, value) {
   el.textContent = value == null ? '' : String(value)
   return el

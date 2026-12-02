@@ -194,6 +194,22 @@ def test_launch_returns_backend_token_and_compat(client):
     assert _introspect(client, "priya", out["desktop_token"])["active"] is True
 
 
+def test_a_cancelled_tenant_desktop_token_stops_at_introspection(client):
+    """Hosted mode: a SQL cancel revokes no device, so introspection itself must check the tenant."""
+    _backend("priya")
+    s = _sign_in(client, "priya")
+    desktop = client.post("/launcher/launch", headers=_bearer(s["access_token"])).json()["desktop_token"]
+    assert _introspect(client, "priya", desktop)["active"] is True
+    with admin_conn(config.CONTROL_DB) as c:
+        c.execute("UPDATE tenants SET cancelled_at = now() WHERE id = 'brindlewood'")
+    try:
+        assert _introspect(client, "priya", desktop) == {"active": False}
+    finally:
+        with admin_conn(config.CONTROL_DB) as c:
+            c.execute("UPDATE tenants SET cancelled_at = NULL WHERE id = 'brindlewood'")
+    assert _introspect(client, "priya", desktop)["active"] is True
+
+
 def test_relaunch_revokes_the_previous_desktop_token(client):
     _backend("priya")
     s = _sign_in(client, "priya")
