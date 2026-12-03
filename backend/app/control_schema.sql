@@ -293,7 +293,7 @@ INSERT INTO hermes_compat (release, state, local_state, registry_version, is_bac
     ('v0.23.1', 'untested',  'untested',  2, false, 'local mode validated (M1/M2, from source); hosted desktop not tested'),
     ('v0.23.3', 'untested',  'supported', 2, false, 'local mode validated live 2026-11-24 (from source); refuses the brain while a Hermes Cloud agent is connected (design §3.7)'),
     ('v0.23.4', 'untested',  'supported', 2, false, 'local mode validated live 2026-11-27 (Store build)'),
-    ('v0.23.5', 'untested',  'untested',  2, false, 'Store 2026.7946.591.0 (auto-updated 2026-12-01)')
+    ('v0.23.5', 'untested',  'supported', 2, false, 'Store 2026.7946.591.0: local mode validated live 2026-12-02 (checks a, b2, c, g with Claude); hosted not tested')
 ON CONFLICT (release) DO NOTHING;
 
 -- BYOK key-entry link minted from the launcher by a tenant admin. Same NOLOGIN key_writer owner

@@ -71,7 +71,8 @@ capable graphics card (GPU):
   model, turns off fallback models and the background model-list and update downloads Hermes lets us switch
   off, and stops the company brain if Hermes holds any cloud AI key or sign-in, even one you added later.
 - **Some downloads can't be switched off:** Hermes still fetches its plugin list and a public list of model
-  facts (models.dev). These carry no questions, answers or company data.
+  facts (models.dev), and Ollama contacts ollama.com when it starts. These carry no questions, answers or
+  company data.
 
 ## What the assistant can see on this PC
 

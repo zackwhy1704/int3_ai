@@ -590,6 +590,17 @@ fixed in the launcher:
     (`hermes_cli/models_reasoning_caps.py:272`) runs only for an OpenRouter base URL
     (`agent/reasoning_params.py:108-115`).
   - **Re-check these keys on every Hermes version bump.**
+  - **Measured 2026-12-02, one full qwen3:4b turn** (16:01–17:04 UTC, Store v0.23.5, all keys above
+    set):
+    - A per-process TCP record (500 ms samples, no admin) shows Hermes's processes connecting only to
+      the VM, which hosts the MCP and memory endpoints.
+    - Ollama itself connected once to `ollama.com` (Ollama Cloud's host) when `ollama serve` started,
+      before the turn. That is outside Hermes, and no documented Ollama switch for it was found.
+    - The pktmon capture of that turn is lost: it was stopped 17 h late, and its 1 GB circular file and
+      Windows' 1 MB DNS-client log had both wrapped.
+    - A sampler can miss a connection shorter than 500 ms, so this is not yet the packet-level proof.
+      **Next time:** stop the capture as soon as the turn ends, and raise the DNS-client log size first
+      (`wevtutil sl … /ms:`).
 - **M4 must revisit this.** The gateway is also the process that hosts the messaging platforms
   (`gateway/run_adapters.py:176-201`, `:1298` @v0.23.4), and Desktop attaches to it rather than owning it
   (`apps/desktop/electron/local-gateway.ts:8`, `backend-recycle.ts:10`). Today local mode configures no
