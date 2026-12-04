@@ -14,13 +14,16 @@ container), never from the API process.
     python -m app.launcher.admin ingest-add-source --tenant brindlewood --id ops-forward --scope operations [--cap 20]
     python -m app.launcher.admin ingest-sources [--tenant brindlewood]
     python -m app.launcher.admin ingest-expire
+    python -m app.launcher.admin ingest-stats --tenant brindlewood [--days 7]
 
 M5 ingestion (docs/M5_M365_INGEST_DESIGN.md). `ingest-add-source` creates a forwarding source that feeds one
 scope: a random address tag (the int3 forwarding address is <mailbox>+<tag>@<domain>) and the source's
 placeholder proposer (an inactive tenant user that cannot sign in, M5-D3). `ingest-expire` applies the
 retention (item text after INGEST_TEXT_DAYS, metadata after INGEST_META_DAYS, audit after INGEST_AUDIT_DAYS);
-run it daily with purge-memories. `cancel-tenant` also revokes the tenant's sources, withdraws pending
-proposals that came from items and deletes every ingested item at once.
+run it daily with purge-memories. `ingest-stats` prints, for pilot tuning, counts by outcome and by quarantine
+category / drop reason over the last N days (from the audit, which holds no content). `cancel-tenant` also
+revokes the tenant's sources, withdraws pending proposals that came from items and deletes every ingested
+item at once.
 
 `invite` prints a single-use invite LINK (<server>/invite#<code>) to deliver out of band (e.g.
 WhatsApp). `revoke-user` ends
@@ -42,8 +45,10 @@ database is at the current version (`python -m app.tenants.admin migrate`).
 """
 
 import argparse
+import collections
 import getpass
 import os
+import re
 import secrets
 from urllib.parse import urlsplit
 
@@ -91,6 +96,57 @@ def _sources(text: str) -> list[str]:
     return [s for s in local_policy.CREDENTIAL_SOURCES if s in given]
 
 
+_LABEL = re.compile(r"[a-z][a-z0-9_:]{0,39}")
+_BROKEN_DOWN = ("quarantined", "sensitive", "dropped", "error")
+
+
+def _label(action: str, detail: str | None) -> str:
+    """The category of one audit row, never its content: quarantine / model-sensitive categories and drop
+    reasons are fixed labels; an error is reduced to its exception class. Anything else is 'other'."""
+    if not detail:
+        return "-"
+    if action == "error":
+        detail = detail.rsplit(": ", 1)[-1]
+        return detail if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,59}", detail) else "other"
+    return detail if _LABEL.fullmatch(detail) else "other"
+
+
+def _ingest_stats(control, tenant_id: str, days: int) -> list[str]:
+    """Counts by outcome and by category for one tenant's sources over the last `days` days. Rows with no
+    tenant (a forward to an unknown address, a given-up message) cannot be attributed and are counted
+    separately for all tenants."""
+    rows = control.execute(
+        "SELECT action, detail, count, input_tokens, output_tokens, tenant_id FROM ingest_audit"
+        " WHERE at > now() - make_interval(days => %s) AND (tenant_id = %s OR tenant_id IS NULL)"
+        " AND action <> 'expired'", (days, tenant_id)).fetchall()
+    by_action: collections.Counter = collections.Counter()
+    by_label: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    unattributed: collections.Counter = collections.Counter()
+    tokens = [0, 0]
+    for r in rows:
+        if r["tenant_id"] is None:
+            unattributed[f"{r['action']} {_label(r['action'], r['detail'])}"] += r["count"]
+            continue
+        by_action[r["action"]] += r["count"]
+        if r["action"] in _BROKEN_DOWN:
+            by_label[r["action"]][_label(r["action"], r["detail"])] += r["count"]
+        tokens[0] += r["input_tokens"] or 0
+        tokens[1] += r["output_tokens"] or 0
+    out = [f"ingestion for tenant {tenant_id}, last {days} day(s) (counts only):"]
+    for action, n in sorted(by_action.items()):
+        out.append(f"  {action}: {n}")
+        for label, m in sorted(by_label.get(action, {}).items()):
+            out.append(f"      {label}: {m}")
+    if not by_action:
+        out.append("  (nothing)")
+    out.append(f"  model tokens: {tokens[0]} in, {tokens[1]} out")
+    if unattributed:
+        out.append("  not attributable to a tenant (all tenants):")
+        for k, n in sorted(unattributed.items()):
+            out.append(f"      {k}: {n}")
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m app.launcher.admin")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -136,6 +192,9 @@ def main(argv: list[str] | None = None) -> None:
     ils = sub.add_parser("ingest-sources")
     ils.add_argument("--tenant", default=None)
     sub.add_parser("ingest-expire")
+    ist = sub.add_parser("ingest-stats")
+    ist.add_argument("--tenant", required=True)
+    ist.add_argument("--days", type=int, default=7)
     a = ap.parse_args(argv)
 
     if a.cmd == "ingest-expire":
@@ -266,6 +325,13 @@ def main(argv: list[str] | None = None) -> None:
             for r in rows:
                 print(f"{r['tenant_id']}/{r['id']}: {r['kind']} -> {r['scope_id']}, cap {r['daily_cap']}/day, {r['state']}")
             print(f"{len(rows)} source(s)")
+        elif a.cmd == "ingest-stats":
+            _require_control_current(control)
+            _tenant(control, a.tenant)
+            if a.days < 1:
+                raise SystemExit("--days must be at least 1")
+            for line in _ingest_stats(control, a.tenant, a.days):
+                print(line)
         elif a.cmd == "unrecorded-versions":
             # Hermes packages local-mode launchers reported lately that record-build has not mapped to a
             # release in hermes_compat (the Store auto-updates; each one needs testing, then record-build).

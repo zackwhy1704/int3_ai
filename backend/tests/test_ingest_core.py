@@ -12,6 +12,7 @@ Invariants proven here:
     repeat of the same message changes nothing; the audit never holds content
   - ingest-expire nulls expired text and deletes old non-proposal metadata
   - cancel-tenant revokes the sources, withdraws pending proposals from items and deletes every item
+  - ingest-stats prints counts by outcome and category for one tenant and never a row's content
 """
 
 from __future__ import annotations
@@ -260,3 +261,42 @@ def test_audit_retention_deletes_only_old_rows_and_never_under_30_days(client):
         with admin_conn(config.CONTROL_DB) as c:
             c.execute("DELETE FROM ingest_audit WHERE source_id = 'retention-test'")
 
+
+def test_ingest_stats_prints_counts_by_outcome_and_category_and_no_content(source, capsys):
+    store.accept(source, external_id="<s1@x>", body=FACT)
+    store.accept(source, external_id="<s2@x>", body="Her NRIC is S1234567D, please file it.")
+    store.accept(source, external_id="<s3@x>", body="password: hunter2")
+    leak = "Priya salary 9000 SGD"
+    with admin_conn(config.CONTROL_DB) as c:
+        for tenant, action, detail, at in [
+            (TENANT, "sensitive", "hr_medical", "now()"),
+            (TENANT, "sensitive", leak, "now()"),                          # not a label: printed as 'other'
+            (TENANT, "dropped", "dkim_fail", "now()"),
+            (TENANT, "error", "gave up after 5 attempts: OperationalError", "now()"),
+            ("hollowmere", "quarantined", "pay", "now()"),                # another tenant: not counted
+            (TENANT, "quarantined", "pay", "now() - interval '30 days'"),  # outside the window
+        ]:
+            c.execute(f"INSERT INTO ingest_audit (at, tenant_id, source_id, action, detail)"
+                      f" VALUES ({at}, %s, %s, %s, %s)", (tenant, SOURCE, action, detail))
+    capsys.readouterr()
+    admin.main(["ingest-stats", "--tenant", TENANT, "--days", "7"])
+    out = capsys.readouterr().out
+    head = out.split("  not attributable")[0]
+    assert head.splitlines()[1:] == [
+        "  accepted: 1",
+        "  dropped: 1",
+        "      dkim_fail: 1",
+        "  error: 1",
+        "      OperationalError: 1",
+        "  quarantined: 2",
+        "      credential: 1",
+        "      national_id: 1",
+        "  sensitive: 2",
+        "      hr_medical: 1",
+        "      other: 1",
+        "  model tokens: 0 in, 0 out",
+    ], out
+    for secret in (leak, "9000", "S1234567D", "hunter2", "Leeds", "pay:"):
+        assert secret not in out
+    with pytest.raises(SystemExit):
+        admin.main(["ingest-stats", "--tenant", "no-such-tenant"])
