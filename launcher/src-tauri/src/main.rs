@@ -400,7 +400,7 @@ async fn tokio_sleep(secs: u64) {
 fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
     let mut b = app.updater_builder().version_comparator(|current, release| update::is_newer(&current, &release.version));
-    if let Some(u) = update::test_endpoint(std::env::var("CB_LAUNCHER_UPDATE_URL").ok().as_deref()) {
+    if let Some(u) = update::test_endpoint_from_env() {
         b = b.endpoints(vec![u]).map_err(|e| e.to_string())?;
     }
     b.build().map_err(|e| e.to_string())

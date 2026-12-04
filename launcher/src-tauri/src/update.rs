@@ -6,8 +6,9 @@
 //! On Windows a good update runs the NSIS installer in passive mode and the launcher exits; the installer
 //! starts the new version.
 //!
-//! Test hook: CB_LAUNCHER_UPDATE_URL replaces the endpoint, only for an https URL on this PC (127.0.0.1 or
-//! localhost). It cannot weaken the signature check, which always uses the built-in public key.
+//! Test hook (debug builds only; not compiled into a release): CB_LAUNCHER_UPDATE_URL replaces the endpoint,
+//! only for an https URL on this PC (127.0.0.1 or localhost). It cannot weaken the signature check, which
+//! always uses the built-in public key.
 
 use semver::Version;
 use serde_json::{json, Value};
@@ -28,7 +29,21 @@ pub fn newer_str(current: &str, remote: &str) -> bool {
     }
 }
 
-/// The test endpoint, if CB_LAUNCHER_UPDATE_URL holds an https URL on this PC.
+/// The test endpoint from CB_LAUNCHER_UPDATE_URL. Debug builds only: in a release build the variable is
+/// never read (the code is not compiled in), so a shipped launcher always uses tauri.conf.json's endpoint.
+pub fn test_endpoint_from_env() -> Option<url::Url> {
+    #[cfg(debug_assertions)]
+    {
+        test_endpoint(std::env::var("CB_LAUNCHER_UPDATE_URL").ok().as_deref())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+/// An https URL on this PC, else None.
+#[cfg(any(debug_assertions, test))]
 pub fn test_endpoint(raw: Option<&str>) -> Option<url::Url> {
     let u = url::Url::parse(raw?.trim()).ok()?;
     let local = matches!(u.host_str(), Some("127.0.0.1") | Some("localhost"));
@@ -81,6 +96,15 @@ mod tests {
         assert!(test_endpoint(Some("https://example.com/latest.json")).is_none(), "not this PC");
         assert!(test_endpoint(Some("https://127.0.0.1.example.com/latest.json")).is_none());
         assert!(test_endpoint(None).is_none());
+    }
+
+    #[test]
+    fn the_update_url_hook_exists_only_in_debug_builds() {
+        // `cargo test --release` (how the suite runs) proves the release side, `cargo test` the debug side.
+        std::env::set_var("CB_LAUNCHER_UPDATE_URL", "https://127.0.0.1:8443/latest.json");
+        let got = test_endpoint_from_env();
+        std::env::remove_var("CB_LAUNCHER_UPDATE_URL");
+        assert_eq!(got.is_some(), cfg!(debug_assertions), "release builds must ignore CB_LAUNCHER_UPDATE_URL");
     }
 
     #[test]

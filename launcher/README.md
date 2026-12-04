@@ -65,8 +65,10 @@ private key and its DPAPI-protected password are read from `%USERPROFILE%\.int3-
 (never in the repo, never printed). Losing that key means existing launchers can't update: they reinstall
 once from a build made with a new key.
 
-Test hook: `CB_LAUNCHER_UPDATE_URL=https://127.0.0.1:<port>/latest.json` points the updater at a local
-manifest (https on this PC only; the signature check is unchanged).
+Test hook, **debug builds only** (`cfg(debug_assertions)`; a release build never reads it):
+`CB_LAUNCHER_UPDATE_URL=https://127.0.0.1:<port>/latest.json` points the updater at a local manifest (https on
+this PC only; the signature check is unchanged). The 0.2.1 proof ran with a release build, before this was
+restricted (released 0.2.1 still honours it; 0.2.2 will not).
 
 Contract test against Hermes's own registry normalizer (needs a hermes-agent checkout at the
 backend's pinned tag with `npm ci` done, and Node ≥ 26 for v0.22.6):
