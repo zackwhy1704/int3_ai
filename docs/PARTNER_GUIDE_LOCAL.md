@@ -21,13 +21,14 @@ Evaluation to On), there is no way past it. Tell us.
 
 ## Install int3
 
-1. Go to the [int3 download page](https://github.com/zackwhy1704/int3_ai/releases/tag/launcher-v0.2.1).
-2. Under **Assets**, click `int3_0.2.1_x64-setup.exe`.
+1. Go to the [int3 download page](https://github.com/zackwhy1704/int3_ai/releases/latest). It always shows
+   the newest version.
+2. Under **Assets**, click the installer, `int3_<version>_x64-setup.exe` (for example `int3_0.2.2_x64-setup.exe`).
 3. Open it (see the Smart App Control step above). It installs for your Windows account only and shouldn't
    ask for an administrator password.
 
-**Already have int3 0.2.0?** Install 0.2.1 once by hand as above, over the top: your sign-in and settings
-stay. 0.2.0 can't update itself; from 0.2.1 on, int3 does.
+**Already have int3 0.2.0?** Install the latest version once by hand as above, over the top: your sign-in
+and settings stay. 0.2.0 can't update itself; from 0.2.1 on, int3 does.
 
 ### Updates
 
