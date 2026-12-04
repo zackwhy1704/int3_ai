@@ -69,12 +69,14 @@ def accept(src: dict, *, external_id: str, body: str, subject: str = "", is_html
     return {"status": "quarantined" if category else "pending", "item_id": row["id"], "reason": category}
 
 
-def expire(admin_tenant_conn, admin_control_conn, tenant_ids: list[str]) -> dict[str, int]:
-    """Retention (M5-D7). Runs as the operator (admin connections): text nulled at expiry, metadata of
-    items that never became a proposal deleted after INGEST_META_DAYS, audit rows after INGEST_AUDIT_DAYS."""
+def expire(tenant_ids: list[str]) -> dict[str, int]:
+    """Retention (M5-D7), run daily by int3-ingest-expire.timer AS THE BRAIN'S OWN ROLES (no operator secret):
+    each tenant's ingest role nulls text past its expiry and deletes items that never became a proposal after
+    INGEST_META_DAYS; the control role deletes audit rows after INGEST_AUDIT_DAYS through
+    expire_ingest_audit() (it holds no DELETE on the audit)."""
     out = {"text_expired": 0, "meta_deleted": 0, "audit_deleted": 0}
     for tid in tenant_ids:
-        with admin_tenant_conn(tid, vector=False) as t:
+        with ingest_conn(tid) as t:
             out["text_expired"] += t.execute(
                 "UPDATE ingest_items SET text = NULL, subject = NULL"
                 " WHERE text IS NOT NULL AND expires_at < now()").rowcount
@@ -82,10 +84,9 @@ def expire(admin_tenant_conn, admin_control_conn, tenant_ids: list[str]) -> dict
                 "DELETE FROM ingest_items i WHERE i.created_at < now() - make_interval(days => %s)"
                 " AND NOT EXISTS (SELECT 1 FROM proposal_sources ps WHERE ps.item_id = i.id)",
                 (config.INGEST_META_DAYS,)).rowcount
-    with admin_control_conn() as c:
-        out["audit_deleted"] = c.execute(
-            "DELETE FROM ingest_audit WHERE at < now() - make_interval(days => %s)",
-            (config.INGEST_AUDIT_DAYS,)).rowcount
+    with control_conn() as c:
+        out["audit_deleted"] = c.execute("SELECT expire_ingest_audit(%s) AS n",
+                                         (config.INGEST_AUDIT_DAYS,)).fetchone()["n"]
         if out["text_expired"]:
             audit(c, tenant_id=None, source_id=None, action="expired", count=out["text_expired"])
     return out

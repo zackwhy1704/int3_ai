@@ -48,6 +48,7 @@ import secrets
 from urllib.parse import urlsplit
 
 from .. import config, migrations
+from ..db import control_conn
 from ..ingest import store as ingest_store
 from ..tenants.admin import admin_conn, admin_tenant_conn
 from . import brain_auth, local_policy, memory, tokens
@@ -138,10 +139,10 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
 
     if a.cmd == "ingest-expire":
-        with admin_conn(config.CONTROL_DB) as control:
-            _require_control_current(control)
+        # The brain's own roles (int3-ingest-expire.timer runs this in the brain container): no admin secret.
+        with control_conn() as control:
             tids = [r["id"] for r in control.execute("SELECT DISTINCT tenant_id AS id FROM ingest_sources")]
-        out = ingest_store.expire(admin_tenant_conn, lambda: admin_conn(config.CONTROL_DB), tids)
+        out = ingest_store.expire(tids)
         print(f"ingest retention: {out['text_expired']} item text(s) expired, {out['meta_deleted']} old item"
               f" record(s) deleted, {out['audit_deleted']} audit row(s) deleted")
         return

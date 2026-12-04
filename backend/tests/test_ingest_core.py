@@ -3,7 +3,8 @@ tools container: scripts/run-tests.sh backend
 
 Invariants proven here:
   - the INGEST role can add items and proposals but can NOT write claims, documents or chunks (Postgres
-    refuses), cannot open another tenant's database, and cannot delete anything
+    refuses), cannot open another tenant's database, and can delete nothing but its own ingest_items
+    (retention runs as this role)
   - the quarantine rules: NRIC/FIN with checksum (M-series on the pattern), card numbers with Luhn, and
     the credential / pay / HR-medical / bulk-personal patterns; an ordinary business fact passes
   - accept(): a rules hit is stored `quarantined` with its category and NO text or subject (a DB CHECK
@@ -80,7 +81,6 @@ def test_the_ingest_role_cannot_write_claims_documents_or_chunks(client, current
             " 'x', embedding FROM chunks LIMIT 1",
             "UPDATE proposals SET status = 'approved'",
             "DELETE FROM proposals",
-            "DELETE FROM ingest_items",
             "INSERT INTO users (id, name, title, email) VALUES ('x', 'x', 'x', 'x@x.invalid')",
             "INSERT INTO memberships VALUES ('ada', 'finance')",
             "CREATE TABLE sneaky (id int)",
@@ -92,7 +92,7 @@ def test_the_ingest_role_cannot_write_claims_documents_or_chunks(client, current
         assert not any(priv(t, p) for t in ("claims", "documents", "chunks")
                        for p in ("INSERT", "UPDATE", "DELETE", "TRUNCATE"))
         assert priv("ingest_items", "INSERT") and priv("proposals", "INSERT") and priv("proposal_sources", "INSERT")
-        assert not priv("proposals", "UPDATE") and not priv("ingest_items", "DELETE")
+        assert not priv("proposals", "UPDATE") and priv("ingest_items", "DELETE")  # retention only
         assert conn.execute("SELECT has_function_privilege(current_user,"
                             " 'approve_workflow_proposal(uuid,text,boolean,vector)', 'EXECUTE')").fetchone()[0] is False
 
@@ -198,13 +198,16 @@ def test_a_paused_or_revoked_source_accepts_nothing(source):
     assert _items() == []
 
 
-def test_expire_nulls_old_text_and_deletes_old_metadata(source, capsys):
+def test_expire_nulls_old_text_and_deletes_old_metadata(source, capsys, monkeypatch):
     store.accept(source, external_id="<old@x>", body=FACT)
     store.accept(source, external_id="<q@x>", body="password: hunter2")
     with admin_tenant_conn(TENANT, vector=False) as t:
         t.execute("UPDATE ingest_items SET expires_at = now() - interval '1 day' WHERE status = 'pending'")
         t.execute("UPDATE ingest_items SET created_at = now() - make_interval(days => %s)"
                   " WHERE status = 'quarantined'", (config.INGEST_META_DAYS + 1,))
+    # from here on, the brain's own roles only (as on the VM): any operator connection would exit
+    import app.tenants.admin as tenants_admin
+    monkeypatch.setattr(tenants_admin, "ADMIN_USER", "")
     admin.main(["ingest-expire"])
     assert "1 item text(s) expired, 1 old item record(s) deleted" in capsys.readouterr().out
     (left,) = _items()
@@ -239,3 +242,21 @@ def test_the_placeholder_proposer_cannot_sign_in(source):
     assert u["active"] is False and u["email"].endswith("@ingest.invalid")
     with control_conn() as c:
         assert c.execute("SELECT 1 FROM identities WHERE email = %s", (u["email"],)).fetchone() is None
+
+
+def test_audit_retention_deletes_only_old_rows_and_never_under_30_days(client):
+    with admin_conn(config.CONTROL_DB) as c:
+        c.execute("INSERT INTO ingest_audit (at, source_id, action) VALUES"
+                  " (now() - interval '400 days', 'retention-test', 'accepted'),"
+                  " (now() - interval '10 days', 'retention-test', 'accepted')")
+    try:
+        with control_conn() as c:  # the runtime role: EXECUTE on the function, no DELETE on the table
+            assert c.execute("SELECT has_table_privilege(current_user, 'ingest_audit', 'DELETE') AS d").fetchone()["d"] is False
+            c.execute("SELECT expire_ingest_audit(0)")  # asks for 0 days: the floor keeps the last 30
+            left = c.execute("SELECT at > now() - interval '30 days' AS recent FROM ingest_audit"
+                             " WHERE source_id = 'retention-test'").fetchall()
+        assert left == [{"recent": True}]
+    finally:
+        with admin_conn(config.CONTROL_DB) as c:
+            c.execute("DELETE FROM ingest_audit WHERE source_id = 'retention-test'")
+

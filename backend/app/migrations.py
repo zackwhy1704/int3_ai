@@ -18,7 +18,8 @@ it only gets the schema_migrations bookkeeping.
 # v5: user_memories.kind (fact | preference).
 # v6: M5 ingestion: ingest_items, proposal_sources, proposals 'withdrawn' + edit columns, the ingest role.
 # v7: claims.edited_by / original_value (an owner's edit is marked on the claim and in search).
-TENANT_VERSION = 7
+# v8: the ingest role may DELETE ingest_items (retention runs as the brain's own roles, not an operator).
+TENANT_VERSION = 8
 # v2: launcher tables (invites, devices, tokens, user_backends, hermes_compat). Applied by
 # admin.init(), which re-runs control_schema.sql idempotently.
 # v3: tenants.cancelled_at + memory_audit (local mode M2).
@@ -27,7 +28,8 @@ TENANT_VERSION = 7
 # v6: launcher_posture.package_version and brain_audit.validated (local-mode citations).
 # v7: M5 ingestion: ingest_sources and ingest_audit.
 # v8: ingest_mail_failures (retry a forward whose handling raised, up to INGEST_MAX_ATTEMPTS).
-CONTROL_VERSION = 8
+# v9: expire_ingest_audit(days), the audit retention the runtime role may EXECUTE (no DELETE grant).
+CONTROL_VERSION = 9
 
 
 def ensure_table(conn) -> None:

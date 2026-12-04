@@ -232,6 +232,54 @@ hand: `sudo systemctl start int3-purge-memories; sudo journalctl -u int3-purge-m
 `MEMORY_RETENTION_DAYS` is refused unless `--tenant T` names the one tenant to purge (a test, or a company
 that asked for early deletion): `purge-memories --days 0 --tenant T`.
 
+### Email ingestion (M5 phase 0): a forward source and its two timers (prepared, not activated)
+
+Nothing is read from a mailbox until the brain has `INGEST_MAILBOX`, `INGEST_FORWARD_DOMAIN` and
+`INGEST_TRUSTED_AUTHSERV_ID` set in `deploy/hermes/.env`. All three are empty by default. Until then the
+worker only proposes from items already stored, and with no trusted receiving server every forward is
+dropped as `no_trusted_server`.
+
+Create a forward source for a company. Run it with the operator environment, like `set-launch-mode` above
+(`docker exec "${ADM[@]}" $B ...`):
+
+    python -m app.launcher.admin ingest-add-source --tenant T --id ops-forward --scope operations [--cap 20]
+    python -m app.launcher.admin ingest-sources --tenant T
+
+The address tag is printed once. The company's forwarding address is `<ingest mailbox>+<tag>@<mail domain>`.
+Deliver it to the company's owner out of band, like an invite.
+
+Only forwards from an active user's company address are accepted: DKIM and SPF must pass at our receiving
+server, and DKIM must align with the From domain. Anything else is dropped with a reason and nothing is
+stored.
+
+Two timers run as the brain's own roles, with no operator secret. `startup.sh` and `update.sh` enable both;
+`stack-up.sh` does not, the same as the memory-purge timer.
+
+- `int3-ingest-worker.timer`, every 10 minutes:
+  - reads the mailbox and files each forward as accepted, quarantined or dropped;
+  - then proposes from the pending items;
+  - if handling a message raised an error, the message stays in the mailbox for the next run, up to
+    `INGEST_MAX_ATTEMPTS` times (default 5);
+  - after the last attempt the message is acked and an `error` audit row records that it was given up.
+- `int3-ingest-expire.timer`, daily at 03:30 Singapore time (M5-D7):
+  - item text is deleted after 14 days;
+  - the metadata of items that never became a proposal is deleted after 90 days;
+  - audit rows are deleted after 1 year.
+
+Check both. These show counts only, never content:
+
+    systemctl list-timers 'int3-ingest-*'
+    sudo journalctl -u int3-ingest-worker --since today    # one line of counts per run
+    sudo journalctl -u int3-ingest-expire -n 5
+    ls -l /var/lib/int3/last-ingest-worker.ok /var/lib/int3/last-ingest-expire.ok   # time of the last success
+    python -m app.launcher.admin ingest-stats --tenant T --days 7   # outcomes and quarantine categories
+
+To run one by hand: `sudo systemctl start int3-ingest-worker` (or `int3-ingest-expire`).
+
+To stop ingestion:
+- for everyone: `sudo systemctl disable --now int3-ingest-worker.timer`;
+- for one company: `cancel-tenant`.
+
 Local-mode checks (counts only, no content):
 - `app.launcher.admin unrecorded-versions [--days 7]`: Hermes packages that launchers reported in their
   posture checks but `record-build` has not mapped to a release. The Store auto-updates Hermes; test each

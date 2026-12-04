@@ -1,0 +1,9 @@
+[Unit]
+Description=int3 ingestion retention, daily 03:30 Singapore time (after the memory purge)
+
+[Timer]
+OnCalendar=*-*-* 19:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -49,6 +49,6 @@ fi
 install -m 0700 -d /var/lib/int3
 install -m 0644 "$INT3_DIR"/deploy/gcp/systemd/*.service "$INT3_DIR"/deploy/gcp/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now int3-backup.timer int3-restore-test.timer int3-backup-metrics.timer int3-purge-memories.timer
+systemctl enable --now int3-backup.timer int3-restore-test.timer int3-backup-metrics.timer int3-purge-memories.timer int3-ingest-worker.timer int3-ingest-expire.timer
 systemctl enable int3-stack.service
 systemctl start --no-block int3-stack.service

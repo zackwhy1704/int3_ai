@@ -432,3 +432,16 @@ CREATE TABLE IF NOT EXISTS ingest_mail_failures (
     first_at   timestamptz NOT NULL DEFAULT now(),
     last_at    timestamptz NOT NULL DEFAULT now()
 );
+
+-- v9 (M5): audit retention (INGEST_AUDIT_DAYS) without giving the runtime role DELETE on the audit: this one
+-- function deletes ingest_audit rows older than the given days, never fewer than 30. Owned by the operator
+-- role that applies this file; the runtime role may only EXECUTE it (granted in admin.init).
+CREATE OR REPLACE FUNCTION expire_ingest_audit(p_days int) RETURNS int
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE n int;
+BEGIN
+    DELETE FROM ingest_audit WHERE at < now() - make_interval(days => greatest(p_days, 30));
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END $$;
+REVOKE EXECUTE ON FUNCTION expire_ingest_audit(int) FROM PUBLIC;

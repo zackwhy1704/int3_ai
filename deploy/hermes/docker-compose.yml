@@ -103,6 +103,13 @@ services:
       # (the LOCAL launcher edge's public URL), and how long a cancelled tenant's memories are kept.
       LOCAL_MEMORY_URL: ${LOCAL_MEMORY_URL:-http://127.0.0.1:8101}
       MEMORY_RETENTION_DAYS: ${MEMORY_RETENTION_DAYS:-30}
+      # M5 ingestion (docs/M5_M365_INGEST_DESIGN.md §7): the forwarding mailbox (none until it is bought:
+      # the worker then only processes waiting items), the int3 forwarding domain and the authserv-id of OUR
+      # receiving mail server. Empty trusted id = no forward is ever accepted.
+      INGEST_MAILBOX: ${INGEST_MAILBOX:-}
+      INGEST_FORWARD_DOMAIN: ${INGEST_FORWARD_DOMAIN:-}
+      INGEST_TRUSTED_AUTHSERV_ID: ${INGEST_TRUSTED_AUTHSERV_ID:-}
+      INGEST_MAX_ATTEMPTS: ${INGEST_MAX_ATTEMPTS:-5}
     networks:
       ext: {}
       brain-net:

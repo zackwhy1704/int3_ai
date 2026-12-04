@@ -121,6 +121,7 @@ def init() -> None:
             GRANT SELECT, INSERT ON ingest_audit TO {r};
             GRANT USAGE ON SEQUENCE ingest_audit_id_seq TO {r};
             GRANT SELECT, INSERT, UPDATE, DELETE ON ingest_mail_failures TO {r};
+            GRANT EXECUTE ON FUNCTION expire_ingest_audit(int) TO {r};
         """).format(r=sql.Identifier(config.CONTROL_ROLE))
         )
         # key_writer OWNS the SECURITY DEFINER key functions (consume_key_link,
@@ -236,7 +237,8 @@ def apply_ingest_grants(tconn, tenant_id: str) -> None:
         REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {i};
         REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {i};
         GRANT SELECT ON users, scopes, memberships, documents, chunks, claims, proposals TO {i};
-        GRANT SELECT, INSERT, UPDATE ON ingest_items TO {i};
+        -- DELETE: the retention (store.expire) and nothing else deletes items; never claims
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ingest_items TO {i};
         GRANT USAGE ON SEQUENCE ingest_items_id_seq TO {i};
         GRANT INSERT ON proposals TO {i};
         GRANT SELECT, INSERT ON proposal_sources TO {i};

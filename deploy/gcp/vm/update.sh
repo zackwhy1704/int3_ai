@@ -26,6 +26,6 @@ git merge-base --is-ancestor "$sha" FETCH_HEAD \
 git checkout -q --detach "$sha"
 install -m 0644 deploy/gcp/systemd/*.service deploy/gcp/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now int3-backup.timer int3-restore-test.timer int3-backup-metrics.timer int3-purge-memories.timer
+systemctl enable --now int3-backup.timer int3-restore-test.timer int3-backup-metrics.timer int3-purge-memories.timer int3-ingest-worker.timer int3-ingest-expire.timer
 echo "[update] $before -> $(git rev-parse --short HEAD)"
 systemctl restart int3-stack.service
