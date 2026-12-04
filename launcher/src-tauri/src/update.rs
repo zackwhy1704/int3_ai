@@ -19,7 +19,8 @@ pub fn is_newer(current: &Version, remote: &Version) -> bool {
     remote > current
 }
 
-/// The same comparison on strings; anything that is not a version is never newer.
+/// The same comparison on strings; anything that is not a version is never newer (tests the comparator).
+#[cfg(test)]
 pub fn newer_str(current: &str, remote: &str) -> bool {
     match (Version::parse(current.trim()), Version::parse(remote.trim().trim_start_matches('v'))) {
         (Ok(c), Ok(r)) => is_newer(&c, &r),

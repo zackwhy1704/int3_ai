@@ -20,12 +20,13 @@ if (-not (Test-Path "$KeyDir\updater.key")) { throw "no updater key in $KeyDir" 
 $pub = (Get-Content "$KeyDir\updater.key.pub" -Raw).Trim()
 if ($conf.plugins.updater.pubkey -ne $pub) { throw 'tauri.conf.json pubkey does not match the key in KeyDir' }
 
-$secure = Get-Content "$KeyDir\updater.key.password.dpapi" -Raw | ConvertTo-SecureString
+$secure = (Get-Content "$KeyDir\updater.key.password.dpapi" -Raw).Trim() | ConvertTo-SecureString
 $env:TAURI_SIGNING_PRIVATE_KEY = "$KeyDir\updater.key"
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
 try {
   Push-Location $here
-  & .\node_modules\.bin\tauri.cmd build 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match 'Finished|Signature|bundle|error|warning' }
+  # through cmd: Windows PowerShell 5.1 turns a native tool's stderr progress lines into errors
+  cmd /c ".\node_modules\.bin\tauri.cmd build 2>&1" | Where-Object { $_ -match 'Finished|Signature|bundle|error|warning' }
   if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
 } finally {
   Pop-Location
