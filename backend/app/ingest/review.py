@@ -79,9 +79,10 @@ def reject(p, proposal_id: str) -> dict:
 
 def edit_and_approve(p, proposal_id: str, value: str, condition: str | None,
                      supersede_anyway: bool = False) -> dict:
-    """The owner corrects the value (and/or condition), then approves. The original value is kept on the
-    proposal (original_value) and the edit recorded (edited_by, edited_at); the approved claim carries both,
-    and search marks it "value edited by <owner> from the source's wording" (its quote is the source's)."""
+    """The owner corrects the value (and/or condition), then approves. Only if the VALUE actually changed
+    (ignoring surrounding spaces) is the original value kept on the proposal (original_value) and the edit
+    recorded (edited_by, edited_at); the approved claim carries both, and search marks it "value edited by
+    <owner> from the source's wording" (its quote is the source's). Same value: an ordinary approval."""
     pid = _pid(proposal_id)
     value = (value or "").strip()
     if not value or len(value) > 500:
@@ -90,10 +91,12 @@ def edit_and_approve(p, proposal_id: str, value: str, condition: str | None,
     capture._deny_non_owner_or_self(p, pr)
     # None = keep the proposal's condition (the Review page edits the value only); "" clears it
     condition = pr["condition"] if condition is None else capture._norm_condition(condition)
-    if value == pr["value"] and condition == pr["condition"]:  # nothing changed: an ordinary approval
-        return capture.approve(p, proposal_id=pid, supersede_anyway=supersede_anyway)
-    p.conn.execute(
-        "UPDATE proposals SET original_value = coalesce(original_value, value), value = %s, condition = %s,"
-        " edited_by = %s, edited_at = now() WHERE id = %s AND status = 'pending'",
-        (value, condition, p.user_id, pid))
+    if value != (pr["value"] or "").strip():
+        # only a changed VALUE marks the claim edited: its citation then says the value differs from the quote
+        p.conn.execute(
+            "UPDATE proposals SET original_value = coalesce(original_value, value), value = %s, condition = %s,"
+            " edited_by = %s, edited_at = now() WHERE id = %s AND status = 'pending'",
+            (value, condition, p.user_id, pid))
+    elif condition != pr["condition"]:  # a condition-only correction: no value marker
+        p.conn.execute("UPDATE proposals SET condition = %s WHERE id = %s AND status = 'pending'", (condition, pid))
     return capture.approve(p, proposal_id=pid, supersede_anyway=supersede_anyway)

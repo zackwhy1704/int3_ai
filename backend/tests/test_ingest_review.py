@@ -182,6 +182,34 @@ def test_an_edited_claim_is_marked_in_search_brain(client, source, model, ada):
             remove_approved_claim(t, claim_id)
 
 
+def test_only_a_changed_value_marks_the_claim_edited(client, source, model, ada):
+    """A condition-only correction, or the same value with stray spaces, is applied but not marked: the
+    claim's value still matches the source's quote."""
+    from app import capture
+    from .test_launcher_local import _brain_token
+    pid = _propose(source, model, 8, DOCK, claim("leeds dock", "weekday closing time", "6pm",
+                                                 "the Leeds dock closes at 6pm on weekdays"))
+    r = client.post(f"/launcher/review/proposals/{pid}/edit",
+                    json={"value": "  6pm ", "condition": "from Monday"}, headers=ada)
+    assert r.status_code == 200, r.text
+    claim_id = r.json()["claim_id"]
+    try:
+        with tenant_conn(TENANT) as t:
+            row = t.execute("SELECT value, condition, edited_by, original_value FROM claims WHERE id = %s",
+                            (claim_id,)).fetchone()
+            prop = t.execute("SELECT edited_by, original_value FROM proposals WHERE id = %s", (pid,)).fetchone()
+        assert row == {"value": "6pm", "condition": capture._norm_condition("from Monday"),
+                       "edited_by": None, "original_value": None}
+        assert prop == {"edited_by": None, "original_value": None}
+        brain, _ = _brain_token(client, "priya")
+        hit = next(h for h in _search(client, brain, "When does the Leeds dock close on weekdays?")
+                   if h["claimId"] == claim_id)
+        assert "edited" not in hit["content"] and hit["editedBy"] is None
+    finally:
+        with tenant_conn(TENANT) as t:
+            remove_approved_claim(t, claim_id)
+
+
 def test_an_unedited_approval_carries_no_marker_and_the_edit_fields_are_append_only(client, source, model, ada):
     from .test_launcher_local import _brain_token
     import psycopg
