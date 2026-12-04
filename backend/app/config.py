@@ -78,6 +78,12 @@ INGEST_META_DAYS = int(os.environ.get("INGEST_META_DAYS", "90"))
 INGEST_AUDIT_DAYS = int(os.environ.get("INGEST_AUDIT_DAYS", "365"))
 # Default proposals one source may create per day (§6); per source in ingest_sources.daily_cap.
 INGEST_DAILY_CAP = int(os.environ.get("INGEST_DAILY_CAP", "20"))
+# Phase 0 forwarding (§7): where forwards are read (dir:<path> is the local fake until the real mailbox
+# exists), the int3 forwarding domain (if set, only recipients on it count), and the authserv-id of OUR
+# receiving mail server: only its Authentication-Results header is believed. Empty = accept nothing.
+INGEST_MAILBOX = os.environ.get("INGEST_MAILBOX", "")
+INGEST_FORWARD_DOMAIN = os.environ.get("INGEST_FORWARD_DOMAIN", "")
+INGEST_TRUSTED_AUTHSERV_ID = os.environ.get("INGEST_TRUSTED_AUTHSERV_ID", "")
 # The brain MCP endpoint the launcher writes into the local Hermes config.
 LOCAL_MCP_URL = os.environ.get("LOCAL_MCP_URL", "http://127.0.0.1:8200/mcp")
 # Public base URL of the key-intake service; the BYOK link the launcher opens is <base>/key/<token>.
