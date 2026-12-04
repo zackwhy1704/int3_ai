@@ -536,6 +536,7 @@ def test_v1_search_scope_populated():
         "as_of": "2024-01-01",
         "superseded_by": None,
         "scope_id": "scope_a",  # <-- now present in SELECT (S4 fix)
+        "edited_by": None, "edited_by_name": None, "original_value": None,  # an unedited claim
         "doc_id": "doc5",
         "doc_title": "Policy Doc",
         "source": "manual",
