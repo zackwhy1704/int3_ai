@@ -16,14 +16,16 @@ it only gets the schema_migrations bookkeeping.
 # v3: users.is_admin (launcher: admin-only usage + BYOK link).
 # v4: user_memories (local mode M2: hosted per-employee memory).
 # v5: user_memories.kind (fact | preference).
-TENANT_VERSION = 5
+# v6: M5 ingestion: ingest_items, proposal_sources, proposals 'withdrawn' + edit columns, the ingest role.
+TENANT_VERSION = 6
 # v2: launcher tables (invites, devices, tokens, user_backends, hermes_compat). Applied by
 # admin.init(), which re-runs control_schema.sql idempotently.
 # v3: tenants.cancelled_at + memory_audit (local mode M2).
 # v4: brain_audit.outcome allows 'not_found' (the audit row is written after the handler).
 # v5: hermes_compat.local_state (a local-mode verdict per release, separate from the hosted `state`).
 # v6: launcher_posture.package_version and brain_audit.validated (local-mode citations).
-CONTROL_VERSION = 6
+# v7: M5 ingestion: ingest_sources and ingest_audit.
+CONTROL_VERSION = 7
 
 
 def ensure_table(conn) -> None:

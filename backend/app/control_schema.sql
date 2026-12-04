@@ -388,3 +388,36 @@ CREATE TABLE IF NOT EXISTS memory_audit (
 -- (NULL = not applicable; false = the answer built on this search was never validated).
 ALTER TABLE launcher_posture ADD COLUMN IF NOT EXISTS package_version text NOT NULL DEFAULT '';
 ALTER TABLE brain_audit ADD COLUMN IF NOT EXISTS validated boolean;
+
+-- v7 (M5 phase 0, docs/M5_M365_INGEST_DESIGN.md): where ingested content comes from, and what happened to
+-- it. A source feeds exactly one scope of one tenant and proposes as its own placeholder user (M5-D3).
+-- Created by an operator (admin CLI); the runtime role only reads it.
+CREATE TABLE IF NOT EXISTS ingest_sources (
+    id               text PRIMARY KEY CHECK (id ~ '^[a-z][a-z0-9-]{1,40}$'),
+    tenant_id        text NOT NULL REFERENCES tenants(id),
+    kind             text NOT NULL CHECK (kind IN ('forward')),
+    scope_id         text NOT NULL,
+    label            text NOT NULL,
+    -- forward: the random plus-tag of the int3 address this source receives on (never guessable)
+    address_tag      text UNIQUE CHECK (address_tag ~ '^[a-z0-9]{16,64}$'),
+    proposer_user_id text NOT NULL,
+    daily_cap        int NOT NULL DEFAULT 20 CHECK (daily_cap > 0),
+    state            text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'paused', 'revoked')),
+    created_at       timestamptz NOT NULL DEFAULT now()
+);
+-- Every ingestion step, counts and categories only, never content (§8.4). Append-only for the runtime role.
+CREATE TABLE IF NOT EXISTS ingest_audit (
+    id            bigserial PRIMARY KEY,
+    at            timestamptz NOT NULL DEFAULT now(),
+    tenant_id     text,
+    source_id     text,
+    item_hash     text,
+    action        text NOT NULL CHECK (action IN (
+                      'accepted', 'quarantined', 'dropped', 'extracted', 'proposed', 'duplicate', 'merged',
+                      'capped', 'no_claims', 'sensitive', 'error', 'expired', 'purged', 'revoked')),
+    detail        text,
+    count         int NOT NULL DEFAULT 1,
+    input_tokens  int,
+    output_tokens int
+);
+CREATE INDEX IF NOT EXISTS ingest_audit_source_day ON ingest_audit(source_id, at);

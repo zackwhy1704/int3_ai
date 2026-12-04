@@ -37,6 +37,18 @@ def tenant_password(tenant_id: str, key: str | None = None) -> str:
     ).hexdigest()
 
 
+def ingest_role(tenant_id: str) -> str:
+    """The tenant's INGEST role (M5): may add ingested items and proposals, never claims (admin.py)."""
+    return f"{tenant_db_name(tenant_id)}_ing"
+
+
+def ingest_password(tenant_id: str, key: str | None = None) -> str:
+    key = key if key is not None else config.TENANT_DB_KEY
+    if not key:
+        raise RuntimeError("TENANT_DB_KEY is not set")
+    return hmac.new(key.encode(), f"tenant-ingest-role:{tenant_id}".encode(), hashlib.sha256).hexdigest()
+
+
 def _connect(dbname: str, user: str, password: str, vector: bool) -> psycopg.Connection:
     conn = psycopg.connect(
         host=config.DB_HOST,
@@ -61,3 +73,8 @@ def control_conn() -> psycopg.Connection:
 def tenant_conn(tenant_id: str) -> psycopg.Connection:
     name = tenant_db_name(tenant_id)
     return _connect(name, name, tenant_password(tenant_id), vector=True)
+
+
+def ingest_conn(tenant_id: str) -> psycopg.Connection:
+    """One tenant's database as its ingest role: items and proposals only (app/ingest)."""
+    return _connect(tenant_db_name(tenant_id), ingest_role(tenant_id), ingest_password(tenant_id), vector=True)

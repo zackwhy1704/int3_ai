@@ -223,3 +223,45 @@ CREATE INDEX IF NOT EXISTS user_memories_user ON user_memories(user_id, created_
 -- v5: a preference (how the user wants the assistant to work) is given every turn; a fact only when relevant.
 ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'fact'
     CHECK (kind IN ('fact', 'preference'));
+
+-- v6 (M5 phase 0, docs/M5_M365_INGEST_DESIGN.md): ingested items and the proposals they back.
+-- An item is one email (later: one Teams thread window). Its text is kept only until expires_at
+-- (INGEST_TEXT_DAYS) and never for a quarantined item. The external message id is stored hashed.
+-- Written by the INGEST role (<db>_ing), which can insert items and proposals but never claims,
+-- documents or chunks: ingestion only ever proposes (app/tenants/admin.py apply_ingest_grants).
+CREATE TABLE IF NOT EXISTS ingest_items (
+    id            bigserial PRIMARY KEY,
+    source_id     text NOT NULL,
+    external_hash text NOT NULL,
+    received_at   timestamptz NOT NULL,
+    forwarded_by  text REFERENCES users(id),
+    subject       text,
+    text          text,
+    status        text NOT NULL DEFAULT 'pending' CHECK (status IN (
+                      'pending', 'proposed', 'duplicate', 'merged', 'quarantined', 'dropped', 'capped',
+                      'no_claims', 'withdrawn', 'error')),
+    reason        text,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    expires_at    timestamptz NOT NULL,
+    UNIQUE (source_id, external_hash),
+    -- A quarantined item never keeps its text or subject (§3.3).
+    CHECK (status <> 'quarantined' OR (text IS NULL AND subject IS NULL))
+);
+CREATE INDEX IF NOT EXISTS ingest_items_source_time ON ingest_items(source_id, created_at);
+
+-- Which items back a proposal (one proposal can have several: merged evidence) and how the source is shown.
+CREATE TABLE IF NOT EXISTS proposal_sources (
+    proposal_id uuid   NOT NULL REFERENCES proposals(id),
+    item_id     bigint NOT NULL REFERENCES ingest_items(id) ON DELETE CASCADE,
+    label       text   NOT NULL,
+    PRIMARY KEY (proposal_id, item_id)
+);
+
+-- A pending proposal whose source item was deleted or purged is withdrawn, not rejected. An owner may
+-- edit a proposal's value before approving it; the original is kept.
+ALTER TABLE proposals DROP CONSTRAINT IF EXISTS proposals_status_check;
+ALTER TABLE proposals ADD CONSTRAINT proposals_status_check
+    CHECK (status IN ('pending', 'approved', 'rejected', 'withdrawn'));
+ALTER TABLE proposals ADD COLUMN IF NOT EXISTS edited_by text;
+ALTER TABLE proposals ADD COLUMN IF NOT EXISTS edited_at timestamptz;
+ALTER TABLE proposals ADD COLUMN IF NOT EXISTS original_value text;

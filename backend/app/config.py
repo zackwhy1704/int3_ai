@@ -71,6 +71,13 @@ MEMORY_RATE_PER_DAY = int(os.environ.get("MEMORY_RATE_PER_DAY", "2000"))
 # are kept before the purge.
 LOCAL_MEMORY_URL = os.environ.get("LOCAL_MEMORY_URL", "http://127.0.0.1:8101")
 MEMORY_RETENTION_DAYS = int(os.environ.get("MEMORY_RETENTION_DAYS", "30"))
+# M5 ingestion (docs/M5_M365_INGEST_DESIGN.md §3.5, decided M5-D7): an item's text is kept at most this many
+# days; quarantined/filtered/duplicate item metadata 90 days; ingest audit rows a year.
+INGEST_TEXT_DAYS = int(os.environ.get("INGEST_TEXT_DAYS", "14"))
+INGEST_META_DAYS = int(os.environ.get("INGEST_META_DAYS", "90"))
+INGEST_AUDIT_DAYS = int(os.environ.get("INGEST_AUDIT_DAYS", "365"))
+# Default proposals one source may create per day (§6); per source in ingest_sources.daily_cap.
+INGEST_DAILY_CAP = int(os.environ.get("INGEST_DAILY_CAP", "20"))
 # The brain MCP endpoint the launcher writes into the local Hermes config.
 LOCAL_MCP_URL = os.environ.get("LOCAL_MCP_URL", "http://127.0.0.1:8200/mcp")
 # Public base URL of the key-intake service; the BYOK link the launcher opens is <base>/key/<token>.

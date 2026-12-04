@@ -26,7 +26,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 from .. import config, migrations, seed
-from ..db import tenant_db_name, tenant_password
+from ..db import ingest_password, ingest_role, tenant_db_name, tenant_password
 
 ADMIN_USER = os.environ.get("ADMIN_DB_USER", "")
 ADMIN_PASSWORD = os.environ.get("ADMIN_DB_PASSWORD", "")
@@ -117,6 +117,9 @@ def init() -> None:
             GRANT USAGE ON SEQUENCE memory_audit_id_seq TO {r};
             GRANT USAGE ON SEQUENCE brain_audit_id_seq TO {r};
             GRANT EXECUTE ON FUNCTION create_key_link(text, text, text, numeric, text) TO {r};
+            GRANT SELECT ON ingest_sources TO {r};
+            GRANT SELECT, INSERT ON ingest_audit TO {r};
+            GRANT USAGE ON SEQUENCE ingest_audit_id_seq TO {r};
         """).format(r=sql.Identifier(config.CONTROL_ROLE))
         )
         # key_writer OWNS the SECURITY DEFINER key functions (consume_key_link,
@@ -208,7 +211,36 @@ def _grant_tenant_base(tconn, db: str) -> None:
         GRANT SELECT, INSERT, UPDATE ON proposals TO {r};
         GRANT SELECT, INSERT, DELETE ON user_memories TO {r};
         GRANT USAGE ON SEQUENCE user_memories_id_seq TO {r};
+        GRANT SELECT ON ingest_items, proposal_sources TO {r};
     """).format(r=sql.Identifier(db))
+    )
+
+
+def apply_ingest_grants(tconn, tenant_id: str) -> None:
+    """The INGEST role (<db>_ing, M5): a LOGIN role for the ingestion worker. It may read what extraction
+    and de-duplication need, add ingested items, and add PROPOSALS with their source links. It holds no
+    write on claims, documents or chunks, so ingestion can only ever propose; a scope owner approves
+    through approve_workflow_proposal as for any proposal. REVOKE first so a re-run fixes any drift."""
+    db, ing = tenant_db_name(tenant_id), ingest_role(tenant_id)
+    if not role_exists(tconn, ing):
+        tconn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+            sql.Identifier(ing), sql.Literal(ingest_password(tenant_id))))
+    else:
+        tconn.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+            sql.Identifier(ing), sql.Literal(ingest_password(tenant_id))))
+    tconn.execute(
+        sql.SQL("""
+        GRANT CONNECT ON DATABASE {db} TO {i};
+        GRANT USAGE ON SCHEMA public TO {i};
+        REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {i};
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {i};
+        GRANT SELECT ON users, scopes, memberships, documents, chunks, claims, proposals TO {i};
+        GRANT SELECT, INSERT, UPDATE ON ingest_items TO {i};
+        GRANT USAGE ON SEQUENCE ingest_items_id_seq TO {i};
+        GRANT INSERT ON proposals TO {i};
+        GRANT SELECT, INSERT ON proposal_sources TO {i};
+        GRANT EXECUTE ON FUNCTION {cs} TO {i};
+    """).format(db=sql.Identifier(db), i=sql.Identifier(ing), cs=sql.SQL(_CS))
     )
 
 
@@ -255,6 +287,7 @@ def _bring_tenant_current(tconn, db: str) -> None:
     tconn.execute("REVOKE ALL ON SCHEMA public FROM PUBLIC")
     _grant_tenant_base(tconn, db)
     apply_capture_grants(tconn, db)
+    apply_ingest_grants(tconn, db.removeprefix("t_"))
     migrations.ensure_table(tconn)
     migrations.record(tconn, migrations.TENANT_VERSION)
 
@@ -328,6 +361,9 @@ def provision(
             )
             control.execute(
                 sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(f"{db}_wr"))
+            )
+            control.execute(
+                sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(f"{db}_ing"))
             )
             control.execute(
                 sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(db))

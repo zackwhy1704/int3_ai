@@ -11,6 +11,16 @@ container), never from the API process.
     python -m app.launcher.admin purge-memories [--days 30] [--tenant brindlewood]
     python -m app.launcher.admin set-launch-mode --tenant brindlewood --mode local|hosted
     python -m app.launcher.admin set-credential-sources --tenant brindlewood api_key,local_endpoint,hermes_oauth
+    python -m app.launcher.admin ingest-add-source --tenant brindlewood --id ops-forward --scope operations [--cap 20]
+    python -m app.launcher.admin ingest-sources [--tenant brindlewood]
+    python -m app.launcher.admin ingest-expire
+
+M5 ingestion (docs/M5_M365_INGEST_DESIGN.md). `ingest-add-source` creates a forwarding source that feeds one
+scope: a random address tag (the int3 forwarding address is <mailbox>+<tag>@<domain>) and the source's
+placeholder proposer (an inactive tenant user that cannot sign in, M5-D3). `ingest-expire` applies the
+retention (item text after INGEST_TEXT_DAYS, metadata after INGEST_META_DAYS, audit after INGEST_AUDIT_DAYS);
+run it daily with purge-memories. `cancel-tenant` also revokes the tenant's sources, withdraws pending
+proposals that came from items and deletes every ingested item at once.
 
 `invite` prints a single-use invite LINK (<server>/invite#<code>) to deliver out of band (e.g.
 WhatsApp). `revoke-user` ends
@@ -34,10 +44,12 @@ database is at the current version (`python -m app.tenants.admin migrate`).
 import argparse
 import getpass
 import os
+import secrets
 from urllib.parse import urlsplit
 
 from .. import config, migrations
-from ..tenants.admin import admin_conn
+from ..ingest import store as ingest_store
+from ..tenants.admin import admin_conn, admin_tenant_conn
 from . import brain_auth, local_policy, memory, tokens
 
 
@@ -115,7 +127,24 @@ def main(argv: list[str] | None = None) -> None:
     cs = sub.add_parser("set-credential-sources")
     cs.add_argument("--tenant", required=True)
     cs.add_argument("sources", help="comma-separated: " + ",".join(local_policy.CREDENTIAL_SOURCES))
+    ias = sub.add_parser("ingest-add-source")
+    ias.add_argument("--tenant", required=True)
+    ias.add_argument("--id", required=True, help="lowercase letters, digits, hyphens")
+    ias.add_argument("--scope", required=True)
+    ias.add_argument("--cap", type=int, default=config.INGEST_DAILY_CAP)
+    ils = sub.add_parser("ingest-sources")
+    ils.add_argument("--tenant", default=None)
+    sub.add_parser("ingest-expire")
     a = ap.parse_args(argv)
+
+    if a.cmd == "ingest-expire":
+        with admin_conn(config.CONTROL_DB) as control:
+            _require_control_current(control)
+            tids = [r["id"] for r in control.execute("SELECT DISTINCT tenant_id AS id FROM ingest_sources")]
+        out = ingest_store.expire(admin_tenant_conn, lambda: admin_conn(config.CONTROL_DB), tids)
+        print(f"ingest retention: {out['text_expired']} item text(s) expired, {out['meta_deleted']} old item"
+              f" record(s) deleted, {out['audit_deleted']} audit row(s) deleted")
+        return
 
     if a.cmd == "purge-memories":
         try:
@@ -194,9 +223,48 @@ def main(argv: list[str] | None = None) -> None:
             invites = control.execute(
                 "UPDATE launcher_invites SET expires_at = now() WHERE tenant_id = %s AND used_at IS NULL"
                 " AND expires_at > now()", (a.tenant,)).rowcount
+            ingest = ingest_store.purge_tenant(admin_tenant_conn, control, a.tenant)
             print(f"tenant {a.tenant} cancelled at {row['cancelled_at'].isoformat()}; revoked"
                   f" {len(devices)} launcher device(s) and {invites} outstanding invite(s);"
                   f" memories purge after {config.MEMORY_RETENTION_DAYS} days")
+            print(f"  ingestion: {ingest['sources_revoked']} source(s) revoked, {ingest['proposals_withdrawn']}"
+                  f" pending proposal(s) withdrawn, {ingest['items_deleted']} item(s) deleted")
+        elif a.cmd == "ingest-add-source":
+            _require_control_current(control)
+            t = _tenant(control, a.tenant)
+            if t["cancelled_at"] is not None:
+                raise SystemExit(f"tenant {a.tenant} is cancelled")
+            if a.cap < 1:
+                raise SystemExit("--cap must be at least 1")
+            proposer = f"src-{a.id}"
+            with admin_tenant_conn(a.tenant, vector=False) as tc:
+                scope = tc.execute("SELECT name FROM scopes WHERE id = %s", (a.scope,)).fetchone()
+                if scope is None:
+                    raise SystemExit(f"no scope {a.scope} in tenant {a.tenant}")
+                tag = secrets.token_hex(12)
+                try:
+                    control.execute(
+                        "INSERT INTO ingest_sources (id, tenant_id, kind, scope_id, label, address_tag,"
+                        " proposer_user_id, daily_cap) VALUES (%s, %s, 'forward', %s, 'Email: forwarded', %s, %s, %s)",
+                        (a.id, a.tenant, a.scope, tag, proposer, a.cap))
+                except Exception as e:  # duplicate id or a bad id pattern
+                    raise SystemExit(f"cannot add source {a.id}: {str(e).splitlines()[0]}") from None
+                # The placeholder proposer: an inactive user with no identity row, so nobody can sign in as it.
+                tc.execute(
+                    "INSERT INTO users (id, name, title, email, active) VALUES (%s, 'Email: forwarded',"
+                    " 'int3 ingestion source', %s, false) ON CONFLICT (id) DO NOTHING",
+                    (proposer, f"{proposer}@ingest.invalid"))
+            print(f"source {a.id}: forwarded email -> scope {a.scope} ({scope['name']}), cap {a.cap}/day,"
+                  f" proposer {proposer}")
+            print(f"  address tag: {tag} (forwarding address: <ingest mailbox>+{tag}@<mail domain>)")
+        elif a.cmd == "ingest-sources":
+            _require_control_current(control)
+            rows = control.execute(
+                "SELECT id, tenant_id, kind, scope_id, daily_cap, state FROM ingest_sources"
+                " WHERE %s::text IS NULL OR tenant_id = %s ORDER BY tenant_id, id", (a.tenant, a.tenant)).fetchall()
+            for r in rows:
+                print(f"{r['tenant_id']}/{r['id']}: {r['kind']} -> {r['scope_id']}, cap {r['daily_cap']}/day, {r['state']}")
+            print(f"{len(rows)} source(s)")
         elif a.cmd == "unrecorded-versions":
             # Hermes packages local-mode launchers reported lately that record-build has not mapped to a
             # release in hermes_compat (the Store auto-updates; each one needs testing, then record-build).

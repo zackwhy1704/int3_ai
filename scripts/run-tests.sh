@@ -51,8 +51,10 @@ suite_backend() {
   dk compose --profile tools build --build-arg INT3_SOURCE="$want" tools || return 1
   got=$(dk compose --profile tools run --rm --no-deps -T tools printenv INT3_SOURCE | tr -d '\r')
   label_check tools "$want" "$got" || return 1
-  # Bring the dev database to the current schema, as the stack's init service does.
+  # Bring the dev database to the current schema, as the stack's init service does, and the already
+  # provisioned fixture tenants to the current tenant schema (as a deploy's `migrate` does).
   dk compose --profile tools run --rm -T tools python -m app.tenants.admin init || return 1
+  dk compose --profile tools run --rm -T tools python -m app.tenants.admin migrate || return 1
   eval "dk compose --profile tools run --rm -T tools python -m pytest -q -p no:cacheprovider $PYTEST_ARGS"
 }
 
