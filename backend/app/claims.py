@@ -78,7 +78,33 @@ def _norm(s: str) -> str:
     return " ".join(s.lower().split())
 
 
-def extract(conn: psycopg.Connection, text: str, scope_id: str) -> list[dict]:
+# M5 ingestion: the same extraction, for a forwarded email, plus the model's own sensitive-content flag
+# (layer 2 of docs/M5_M365_INGEST_DESIGN.md §3.3; the rules in app/ingest/rules.py ran first).
+EXTRACT_ITEM_SYSTEM = EXTRACT_SYSTEM + (
+    "\n\nThe passage is an email someone forwarded to the company knowledge base. Extract only lasting "
+    "company rules or values (opening hours, prices, limits, deadlines, owners), not one-off arrangements, "
+    "questions or chit-chat. Also judge the whole email: set sensitive.flag to true if it contains personal "
+    "information about an individual's pay, health, HR or disciplinary matters, identity numbers, bank or "
+    "card details, or credentials, and give the category (pay, hr_medical, national_id, payment, credential, "
+    "personal); otherwise false with category 'none'. When sensitive.flag is true, return no claims."
+)
+EXTRACT_ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "claims": EXTRACT_SCHEMA["properties"]["claims"],
+        "sensitive": {
+            "type": "object",
+            "properties": {"flag": {"type": "boolean"}, "category": {"type": "string"}},
+            "required": ["flag", "category"],
+            "additionalProperties": False,
+        },
+    },
+    "required": ["claims", "sensitive"],
+    "additionalProperties": False,
+}
+
+
+def _keys_prompt(conn: psycopg.Connection, scope_id: str, text: str) -> str:
     keys = conn.execute(
         "SELECT DISTINCT subject, attribute, coalesce(condition, '') AS condition"
         " FROM claims WHERE scope_id = %s ORDER BY 1, 2, 3",
@@ -87,16 +113,37 @@ def extract(conn: psycopg.Connection, text: str, scope_id: str) -> list[dict]:
     key_lines = "\n".join(
         f"- {k['subject']} | {k['attribute']} | {k['condition']}" for k in keys
     )
+    return f"Existing keys (subject | attribute | condition):\n{key_lines or '(none)'}\n\nPassage:\n{text}"
+
+
+def extract_item(conn: psycopg.Connection, text: str, scope_id: str,
+                 usage: dict | None = None) -> tuple[list[dict], str | None]:
+    """(claims, sensitive category or None) for an ingested email. Same key reuse and the same verbatim
+    quote rule as extract(); a flagged email yields no claims."""
+    out = llm.structured(EXTRACT_ITEM_SYSTEM, _keys_prompt(conn, scope_id, text), EXTRACT_ITEM_SCHEMA,
+                         max_tokens=2048, usage=usage)
+    s = out.get("sensitive") or {}
+    if s.get("flag"):
+        return [], (str(s.get("category") or "personal").strip().lower()[:40] or "personal")
+    return _verbatim(out["claims"], text), None
+
+
+def extract(conn: psycopg.Connection, text: str, scope_id: str) -> list[dict]:
     out = llm.structured(
         EXTRACT_SYSTEM,
-        f"Existing keys (subject | attribute | condition):\n{key_lines or '(none)'}\n\nPassage:\n{text}",
+        _keys_prompt(conn, scope_id, text),
         EXTRACT_SCHEMA,
         max_tokens=2048,
     )
+    return _verbatim(out["claims"], text)
+
+
+def _verbatim(raw: list[dict], text: str) -> list[dict]:
     claims = []
-    for c in out["claims"]:
+    for c in raw:
         if c["quote"] not in text:
-            log.warning("dropped claim, quote not verbatim in passage: %r", c["quote"])
+            # length only: an ingested email's quote can hold personal data, and logs are not the place
+            log.warning("dropped claim, quote not verbatim in passage (%d chars)", len(c["quote"]))
             continue
         claims.append(
             {
