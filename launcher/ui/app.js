@@ -75,18 +75,55 @@ window.__TAURI__.event.listen('int3-signed-out', ev => {
 })
 
 // The background check found Hermes's setup changed and the server refused it: the brain has stopped.
+// It has its own line (brain-msg): the launch message above it stays as it was.
 window.__TAURI__.event.listen('int3-posture-refused', ev => {
-  const msg = $('launch-msg')
+  const msg = $('brain-msg')
   msg.hidden = false
   msg.className = 'notice error'
   msg.textContent = `The company brain has stopped: ${String(ev.payload || 'Hermes\'s setup changed')}. Fix it, or click Launch Hermes to set Hermes up again.`
 })
 window.__TAURI__.event.listen('int3-posture-ok', () => {
-  const msg = $('launch-msg')
+  const msg = $('brain-msg')
   msg.hidden = false
   msg.className = 'notice'
   msg.textContent = 'Hermes\'s setup is fine again; the company brain is back.'
 })
+
+// One-click install: winget's stages, shown with the time so far.
+let installStage = ''
+let installStarted = 0
+function installText() {
+  const s = Math.round((Date.now() - installStarted) / 1000)
+  const t = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`
+  return `${installStage} (${t})`
+}
+window.__TAURI__.event.listen('int3-install-progress', ev => {
+  installStage = String(ev.payload || '')
+  $('gethermes-wait').textContent = installText()
+})
+
+async function installHermes(button) {
+  const wait = $('gethermes-wait')
+  button.disabled = true
+  installStage = 'Getting Hermes from the Microsoft Store…'
+  installStarted = Date.now()
+  wait.textContent = installText()
+  const tick = setInterval(() => { wait.textContent = installText() }, 1000)
+  try {
+    const r = await call('install_hermes')
+    if (r.installed) installStage = 'Hermes is installed. Checking…'
+    else if (r.fallback === 'store') {
+      installStage = ''
+      wait.textContent = 'int3 couldn\'t install Hermes by itself, so the Microsoft Store is open: click Get or Install there. int3 carries on by itself once Hermes is installed.'
+    }
+  } catch (e) {
+    installStage = ''
+    wait.textContent = message(e)
+  } finally {
+    clearInterval(tick)
+    button.disabled = false
+  }
+}
 
 function text(el, value) {
   el.textContent = value == null ? '' : String(value)
@@ -155,6 +192,7 @@ async function launch(restart) {
   msg.hidden = false
   msg.className = 'notice'
   msg.textContent = 'Starting Hermes…'
+  $('brain-msg').hidden = true // a new launch sets Hermes up again; the old check result no longer applies
   $('launch').disabled = true
   try {
     const r = await call(launchMode === 'local' ? 'launch_local' : 'launch', { restart })
@@ -265,6 +303,7 @@ async function signOut() {
   $('invite').value = ''
   $('signin-error').hidden = true
   $('launch-msg').hidden = true // the previous user's launch notice must not carry over
+  $('brain-msg').hidden = true
   show('signin')
 }
 
@@ -286,8 +325,20 @@ window.addEventListener('DOMContentLoaded', async () => {
   $('signin').onclick = signIn
   $('invite').onkeydown = ev => { if (ev.key === 'Enter') signIn() }
   $('launch').onclick = () => launch(false)
-  $('get-hermes').onclick = () => call('open_hermes_store').then(refreshHermesLine, () => {})
-  $('get-store').onclick = () => {
+  $('get-hermes').onclick = async () => {
+    const line = $('hermes-line')
+    $('get-hermes').disabled = true
+    line.textContent = 'Installing Hermes from the Microsoft Store…'
+    try {
+      const r = await call('install_hermes')
+      if (r.fallback === 'store') line.textContent = 'The Microsoft Store is open: click Get or Install there.'
+    } catch (e) { line.textContent = message(e) }
+    $('get-hermes').disabled = false
+    if (!line.textContent.startsWith('The Microsoft Store')) refreshHermesLine()
+  }
+  $('get-store').onclick = () => installHermes($('get-store'))
+  $('open-store').onclick = ev => {
+    ev.preventDefault()
     $('gethermes-wait').textContent = 'The Microsoft Store is open: click Get or Install there. int3 carries on by itself once Hermes is installed.'
     call('open_hermes_store').catch(e => { $('gethermes-wait').textContent = message(e) })
   }

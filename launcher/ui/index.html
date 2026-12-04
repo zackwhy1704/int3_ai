@@ -14,14 +14,15 @@
     <section class="card narrow">
       <div class="brand"><span class="logo" aria-hidden="true"></span>int3</div>
       <h1>Get Hermes</h1>
-      <p class="muted">int3 runs inside Hermes Desktop, a free app from Nous Research. Install it from the
-        Microsoft Store; int3 carries on by itself as soon as it is installed.</p>
+      <p class="muted">int3 runs inside Hermes Desktop, a free app from Nous Research. int3 installs it from the
+        Microsoft Store for you and carries on by itself as soon as it is installed.</p>
       <div class="actions">
-        <button type="button" id="get-store" class="primary">Get Hermes (free, Microsoft Store)</button>
+        <button type="button" id="get-store" class="primary">Install Hermes (free, Microsoft Store)</button>
       </div>
       <p id="gethermes-wait" class="muted small" role="status">Waiting for Hermes to be installed…</p>
       <p id="gethermes-os" class="error" hidden></p>
-      <p class="small"><a href="#" id="store-blocked">Store blocked on your PC?</a></p>
+      <p class="small"><a href="#" id="open-store">Open the Microsoft Store instead</a> ·
+        <a href="#" id="store-blocked">Store blocked on your PC?</a></p>
       <p id="store-blocked-note" class="muted small" hidden>Your browser opens Nous's download page instead.
         int3 is tested with the Microsoft Store version of Hermes only; the non-Store version is untested.</p>
     </section>
@@ -73,11 +74,13 @@
             <button id="launch" class="primary big">Launch Hermes</button>
             <p id="hermes-line" class="muted small"></p>
             <p id="hermes-note" class="hermes-note small" role="status" hidden></p>
-            <button id="get-hermes" class="secondary small" hidden>Get Hermes (free, Microsoft Store)</button>
+            <button id="get-hermes" class="secondary small" hidden>Install Hermes (free, Microsoft Store)</button>
             <button id="choose-model" class="secondary small" hidden>Choose AI model</button>
           </div>
         </header>
         <p id="launch-msg" class="notice" role="status" hidden></p>
+        <!-- The background setup check's own line, so it never hides or overwrites the launch message. -->
+        <p id="brain-msg" class="notice" role="status" hidden></p>
         <ul id="brains" class="brains"></ul>
       </section>
 

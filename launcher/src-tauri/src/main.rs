@@ -2,11 +2,13 @@
 //! int3 launcher (M1, Windows alpha). Sign in with an invite link, see your brains by
 //! name, launch STOCK Hermes Desktop against your own gated backend, switch user, sign out.
 //!
-//! On disk this launcher keeps exactly one file, launcher.json = {"server": "<origin>"}; the
-//! refresh token is in Windows Credential Manager. No brain content is stored anywhere by it.
+//! On disk this launcher keeps launcher.json = {"server": "<origin>"} and, after a one-click Hermes
+//! install, install.log (exit codes only, install.rs); the refresh token is in Windows Credential
+//! Manager. No brain content is stored anywhere by it.
 
 mod api;
 mod hermes;
+mod install;
 mod local;
 mod registry;
 
@@ -140,6 +142,39 @@ const HERMES_STORE: &str = "ms-windows-store://pdp/?ProductId=9PMXK8CZC7KR";
 fn open_hermes_store() -> Result<(), Value> {
     std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", HERMES_STORE]).spawn().map_err(|e| fail(e.to_string()))?;
     Ok(())
+}
+
+/// One click: install the Store build of Hermes with winget, hidden (install.rs), sending each stage to the
+/// page as `int3-install-progress`. Any failure opens the Store page instead (the old behaviour) and says
+/// so. The page keeps polling hermes_present either way; that, not winget, decides when Hermes is there.
+#[tauri::command]
+async fn install_hermes(app: tauri::AppHandle) -> Result<Value, Value> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Emitter;
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Ok(json!({"installed": false, "busy": true}));
+    }
+    let emitter = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let outcome = install::run(|stage| { let _ = emitter.emit("int3-install-progress", stage); });
+        // ~90 s: detect() itself takes about a second.
+        install::confirm(outcome, || hermes::detect().is_some(), 45, std::time::Duration::from_secs(1))
+    })
+    .await;
+    BUSY.store(false, Ordering::SeqCst);
+    let outcome = outcome.map_err(|e| fail(e.to_string()))?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let _ = std::fs::create_dir_all(data_dir()).and_then(|_| {
+        use std::io::Write;
+        std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("install.log"))?
+            .write_all(install::log_line(now, &outcome).as_bytes())
+    });
+    if outcome == install::Outcome::Installed {
+        return Ok(json!({"installed": true}));
+    }
+    open_hermes_store()?;
+    Ok(json!({"installed": false, "fallback": "store"}))
 }
 
 /// Is Hermes Desktop installed? No sign-in needed: the "Get Hermes" screen polls this every 3 s before
@@ -384,7 +419,7 @@ async fn sign_out(session: State<'_, Session>) -> Result<Value, Value> {
 fn main() {
     tauri::Builder::default()
         .manage(Session::new(load_server()))
-        .invoke_handler(tauri::generate_handler![status, sign_in, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, launch, launch_local, open_providers, memory_list, memory_delete, sign_out])
+        .invoke_handler(tauri::generate_handler![status, sign_in, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out])
         .run(tauri::generate_context!())
         .expect("error while running the int3 launcher");
 }

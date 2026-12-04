@@ -31,11 +31,20 @@ Evaluation to On), there is no way past it. Tell us.
 You don't need to install Hermes first. Open **int3**: if Hermes isn't on this PC yet, int3 shows **Get
 Hermes** instead of the sign-in screen.
 
-1. Click **Get Hermes (free, Microsoft Store)**. The Microsoft Store opens on Hermes Agent (publisher
-   **Nous Research Inc.**).
-2. Click **Get** or **Install** in the Store and wait for it to finish.
-3. Go back to int3: it notices Hermes within a few seconds and moves on to **Sign in** by itself. You don't
-   need to open Hermes or set anything up in it.
+1. Click **Install Hermes (free, Microsoft Store)**. int3 installs Hermes Agent (publisher **Nous Research
+   Inc.**) from the Microsoft Store for you, in the background: no Store window, no Microsoft account and
+   nothing to accept. The line under the button shows what it is doing and for how long.
+2. Wait. Hermes is a large download (about 2.8 GB), so the first install takes a while: about 19 minutes on
+   our test PC's Wi-Fi. You can keep working meanwhile.
+3. int3 moves on to **Sign in** by itself once Hermes is installed. You don't need to open Hermes or set
+   anything up in it.
+
+If int3 can't install Hermes by itself, it opens the Microsoft Store on Hermes Agent instead and says so.
+Click **Get** or **Install** there; int3 still moves on by itself when it's done. You can also choose
+**Open the Microsoft Store instead** yourself.
+
+The first time Hermes opens, it may ask you to pick an AI provider. That's the same choice as **Choose AI
+model** below.
 
 **Store blocked on your PC?** (some company PCs turn the Store off) Click that link in int3. Your browser
 opens Nous's download page instead. int3 is tested with the Microsoft Store version of Hermes only; the

@@ -662,6 +662,53 @@ fixed in the launcher:
   `decline` with no content (`tools/mcp_elicitation_form.py:319-328`), so nothing is proposed and the
   typed text does not reach the assistant. Only typing exactly yes/y/true/1/on accepts.
 
+**Getting Hermes: one click, Store build only** (launcher `install.rs`; tested 2026-12-04, v0.23.5).
+- **How it installs:** the Get Hermes button runs
+  `winget install --id 9PMXK8CZC7KR -s msstore --accept-package-agreements --accept-source-agreements --silent`
+  with no window. Product 9PMXK8CZC7KR is the Microsoft Store listing of the build we validate.
+- **Falling back:** if winget is missing or blocked, exits non-zero, or runs past 20 minutes, the launcher opens
+  the Store page instead, as before. The launcher keeps polling `hermes::detect()` either way.
+- **winget's exit 0 is not trusted.** Right after an uninstall, the Store's queue failed the item with
+  `0x80240024` (WU_E_NO_UPDATE) after 11 s, yet winget printed "Successfully installed" and exited 0. A
+  success therefore stands only if `detect()` finds Hermes within about 90 s (`install::confirm`).
+- **Logging:** `%APPDATA%\int3\install.log` holds the time, the exit code and winget's first output line,
+  with the profile path and user name removed.
+- **Why not Nous's `install.ps1`:** `scripts/install.ps1:1` is "git checkout + venv + hermes command on
+  PATH". With `-IncludeDesktop` (`:8`) it builds Desktop from source. It never installs the Store package
+  that the compat table, the MSIX detection (`hermes.rs`) and every live check were run against, and its
+  checkout updates "release to release" or "every commit" (`:18-21`). Adopting it would mean validating
+  a second, self-built Hermes.
+- **Size and time:** the Store package is 2.8 GB.
+  - A first install on the test PC's Wi-Fi took about 19 minutes (about 2.7 MB/s).
+  - A reinstall a few minutes later took **4 min 51 s** from the click to the launcher's next screen. It was
+    probably served partly from Windows' download cache.
+- **No prompts:** during the clean run, a watcher listing every new visible window saw none: no Store
+  window, no Microsoft account sign-in and no agreement prompt. No Microsoft account was signed in; the
+  Store logged "no user tickets" and installed anyway.
+
+**Desktop's first-run onboarding** (identical in v0.23.4 and v0.23.5; cited at v0.23.5). There are two
+separate onboardings:
+1. **The renderer's provider picker** (`apps/desktop/src/store/onboarding.ts`):
+   - It is shown while Hermes has no usable inference provider (`:131`, `refreshOnboarding` `:856-882`).
+   - Completion is the localStorage key `hermes-desktop-onboarded-v1` (`:128`, `:146-160`); skipping is
+     `hermes-onboarding-skipped-v1` (`:129`, `:162-172`).
+   - No setting controls it. The only documented way past it is a home that already has a working provider
+     (`apps/desktop/scripts/perf/README.md:61-62`). In int3 that picker is where the partner chooses a model,
+     the same screen as **Choose AI model**, so we leave it.
+2. **The first-run onboarding chat** (`hermes_cli/onboarding_run.py`):
+   - It opens on the first Desktop launch of a fresh install (`should_run` `:20-30`).
+   - On that boot, `latch_first_install` writes `onboarding.run: true` and **reserves a Nous free-tier trial**
+     (`:41-51`), which is a cloud model.
+   - "Fresh" means no provider, key, login, message, profile or `onboarding.run: false` in any Hermes root
+     (`hermes_cli/install_state.py:34-41`). The int3 settings we write are none of these, so **our launch does
+     not skip it** on a new PC.
+   - Hermes documents the switch: `onboarding.run`, "Set `false` to never show it; managed installs can pin it"
+     (`website/docs/user-guide/configuration.md:3416-3424`, default at `hermes_cli/config_defaults.py:2267-2271`).
+   - A related documented key, `onboarding.profile_build: "off"` (`configuration.md:3422`), stops the
+     first-message offer to build a user profile into memory.
+   - **Proposed, not yet applied:** add `onboarding.run: false` and `onboarding.profile_build: "off"` to the
+     local policy config, and report both in posture.
+
 ### 3.8 Server changes
 
 | Piece | Reused | New |
