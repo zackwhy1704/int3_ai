@@ -73,6 +73,14 @@ class SearchResult(BaseModel):
     asOf: str
     supersededBy: int | None = None
     previousValue: str | None = None  # value of the claim superseded BY this one
+    # M5: the scope owner edited this claim's value before approving it, so the source's quote does not
+    # say this value. The content carries the same marker (EDITED_MARKER) so the model always sees it.
+    editedBy: str | None = None
+    originalValue: str | None = None
+
+
+# Appended to an edited claim's content in search results (docs/M5_M365_INGEST_DESIGN.md §5).
+EDITED_MARKER = "[value edited by {name} from the source's wording]"
 
 
 class SearchResponse(BaseModel):
@@ -215,6 +223,9 @@ def search(
             cl.valid_from   AS as_of,
             cl.superseded_by AS superseded_by,
             cl.scope_id     AS scope_id,
+            cl.original_value AS original_value,
+            eu.name         AS edited_by_name,
+            cl.edited_by    AS edited_by,
             d.id            AS doc_id,
             d.title         AS doc_title,
             d.source        AS source,
@@ -227,6 +238,7 @@ def search(
         LEFT JOIN claims cl ON cl.source_chunk_id = c.id
                             AND cl.superseded_by IS NULL
                             AND cl.scope_id = ANY(%(scopes)s)
+        LEFT JOIN users eu ON eu.id = cl.edited_by
         WHERE c.scope_id = ANY(%(scopes)s)
         ORDER BY c.embedding <=> %(vec)s
         LIMIT %(k)s
@@ -286,6 +298,9 @@ def search(
             all_claim_ids.append(claim_id)
 
             content = claim_text(row["subject"], row["attribute"], row["condition"], row["value"])
+            edited_by = (row["edited_by_name"] or row["edited_by"]) if row["edited_by"] else None
+            if edited_by:
+                content = f"{content} {EDITED_MARKER.format(name=edited_by)}"
 
             # Find previous value: the claim that was superseded BY this current claim.
             prev_row = p.conn.execute(
@@ -304,6 +319,8 @@ def search(
                     asOf=str(row["as_of"]),
                     supersededBy=None,  # current claims have superseded_by IS NULL
                     previousValue=prev_value,
+                    editedBy=edited_by,
+                    originalValue=row["original_value"] if edited_by else None,
                 )
             )
 

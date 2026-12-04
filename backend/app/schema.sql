@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS claims (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 
+-- v7 (M5): an approved claim whose value or condition the scope owner EDITED before approving. Its quote
+-- is still the source's own words, so the claim says so: edited_by (the owner's user id) and
+-- original_value (the value as the source stated it). /v1/search marks such a claim's content, so a
+-- citation never silently contradicts its quote. Set once by the approve path; append-only like the rest.
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS edited_by text;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS original_value text;
+
 -- NULL condition = the default rule. A claim with a condition ("annual contract")
 -- is a different key and never supersedes, or is superseded by, the default.
 ALTER TABLE claims ADD COLUMN IF NOT EXISTS condition text;
@@ -78,10 +85,10 @@ ALTER TABLE claims ADD COLUMN IF NOT EXISTS condition text;
 CREATE OR REPLACE FUNCTION claims_append_only() RETURNS trigger AS $$
 BEGIN
     IF (NEW.subject, NEW.attribute, NEW.condition, NEW.value, NEW.quote, NEW.valid_from,
-        NEW.source_chunk_id, NEW.scope_id, NEW.created_at)
+        NEW.source_chunk_id, NEW.scope_id, NEW.created_at, NEW.edited_by, NEW.original_value)
        IS DISTINCT FROM
        (OLD.subject, OLD.attribute, OLD.condition, OLD.value, OLD.quote, OLD.valid_from,
-        OLD.source_chunk_id, OLD.scope_id, OLD.created_at) THEN
+        OLD.source_chunk_id, OLD.scope_id, OLD.created_at, OLD.edited_by, OLD.original_value) THEN
         RAISE EXCEPTION 'claims are append-only; only superseded_by may be set';
     END IF;
     IF OLD.superseded_by IS NOT NULL THEN
@@ -199,8 +206,10 @@ BEGIN
         VALUES (v_doc_id, pr.scope_id, v_title, 'workflow', v_proposer_name, v_today, v_statement, 'workflow');
     INSERT INTO chunks (document_id, scope_id, ord, text, embedding)
         VALUES (v_doc_id, pr.scope_id, 0, v_statement, p_embedding) RETURNING id INTO v_chunk_id;
-    INSERT INTO claims (subject, attribute, condition, value, quote, valid_from, source_chunk_id, scope_id)
-        VALUES (pr.subject, pr.attribute, pr.condition, pr.value, pr.quote, v_today, v_chunk_id, pr.scope_id)
+    INSERT INTO claims (subject, attribute, condition, value, quote, valid_from, source_chunk_id, scope_id,
+                        edited_by, original_value)
+        VALUES (pr.subject, pr.attribute, pr.condition, pr.value, pr.quote, v_today, v_chunk_id, pr.scope_id,
+                pr.edited_by, CASE WHEN pr.edited_by IS NOT NULL THEN pr.original_value END)
         RETURNING id INTO v_claim_id;
     IF v_existing_id IS NOT NULL THEN
         UPDATE claims SET superseded_by = v_claim_id WHERE id = v_existing_id; END IF;

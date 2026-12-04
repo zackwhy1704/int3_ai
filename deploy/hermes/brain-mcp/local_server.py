@@ -146,12 +146,15 @@ async def search_brain(query: str, ctx: Context, brain: str | None = None) -> di
     """Search the company knowledge (int3 brain) for passages about `query`. Answer ONLY from the
     returned claims and cite each fact as [claim:ID]. Then call validate_citations with this
     retrieval_id and the ids you cited. If `results` is empty, say the company knowledge has no
-    reliable source for it and do not guess."""
+    reliable source for it and do not guess. If a claim's content ends with "[value edited by NAME from
+    the source's wording]", say so in your answer next to that fact: the owner changed the value from
+    what the source said."""
     body = {"query": query, **({"brain_id": brain} if brain else {})}
     data = await _call(ctx, "POST", "/v1/search", json=body)
     if "error" in data:
         return data
-    data["how_to_cite"] = "Cite facts as [claim:ID] using claimId; validate before answering."
+    data["how_to_cite"] = ("Cite facts as [claim:ID] using claimId; validate before answering. When a claim's"
+                           " content says its value was edited, tell the user who edited it.")
     return data
 
 

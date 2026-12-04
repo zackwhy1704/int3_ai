@@ -245,9 +245,12 @@ def _write_workflow_record(conn, pr, *, decided_by, supersede_anyway) -> dict:
                      (doc_id, scope, title, proposer_name, today, statement))
         chunk_id = conn.execute("INSERT INTO chunks (document_id, scope_id, ord, text, embedding)"
                                 " VALUES (%s,%s,0,%s,%s) RETURNING id", (doc_id, scope, statement, vec)).fetchone()["id"]
+        edited_by = pr.get("edited_by")
         claim_id = conn.execute("INSERT INTO claims (subject, attribute, condition, value, quote, valid_from,"
-                                " source_chunk_id, scope_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                                (subject, attribute, condition, pr["value"], pr["quote"], today, chunk_id, scope)).fetchone()["id"]
+                                " source_chunk_id, scope_id, edited_by, original_value)"
+                                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                                (subject, attribute, condition, pr["value"], pr["quote"], today, chunk_id, scope,
+                                 edited_by, pr.get("original_value") if edited_by else None)).fetchone()["id"]
         if existing:
             conn.execute("UPDATE claims SET superseded_by=%s WHERE id=%s", (claim_id, existing["id"]))
         conn.execute("UPDATE proposals SET status='approved', decided_by=%s, decided_at=now(),"

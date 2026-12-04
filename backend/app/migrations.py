@@ -17,7 +17,8 @@ it only gets the schema_migrations bookkeeping.
 # v4: user_memories (local mode M2: hosted per-employee memory).
 # v5: user_memories.kind (fact | preference).
 # v6: M5 ingestion: ingest_items, proposal_sources, proposals 'withdrawn' + edit columns, the ingest role.
-TENANT_VERSION = 6
+# v7: claims.edited_by / original_value (an owner's edit is marked on the claim and in search).
+TENANT_VERSION = 7
 # v2: launcher tables (invites, devices, tokens, user_backends, hermes_compat). Applied by
 # admin.init(), which re-runs control_schema.sql idempotently.
 # v3: tenants.cancelled_at + memory_audit (local mode M2).

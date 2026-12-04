@@ -80,15 +80,20 @@ def reject(p, proposal_id: str) -> dict:
 def edit_and_approve(p, proposal_id: str, value: str, condition: str | None,
                      supersede_anyway: bool = False) -> dict:
     """The owner corrects the value (and/or condition), then approves. The original value is kept on the
-    proposal (original_value) and the edit recorded (edited_by, edited_at)."""
+    proposal (original_value) and the edit recorded (edited_by, edited_at); the approved claim carries both,
+    and search marks it "value edited by <owner> from the source's wording" (its quote is the source's)."""
     pid = _pid(proposal_id)
     value = (value or "").strip()
     if not value or len(value) > 500:
         raise HTTPException(422, "the value must be 1-500 characters")
     pr = capture._load_pending(p, pid)
     capture._deny_non_owner_or_self(p, pr)
+    # None = keep the proposal's condition (the Review page edits the value only); "" clears it
+    condition = pr["condition"] if condition is None else capture._norm_condition(condition)
+    if value == pr["value"] and condition == pr["condition"]:  # nothing changed: an ordinary approval
+        return capture.approve(p, proposal_id=pid, supersede_anyway=supersede_anyway)
     p.conn.execute(
         "UPDATE proposals SET original_value = coalesce(original_value, value), value = %s, condition = %s,"
         " edited_by = %s, edited_at = now() WHERE id = %s AND status = 'pending'",
-        (value, capture._norm_condition(condition), p.user_id, pid))
+        (value, condition, p.user_id, pid))
     return capture.approve(p, proposal_id=pid, supersede_anyway=supersede_anyway)

@@ -94,6 +94,8 @@ int3 brain: call `search_brain`, answer ONLY from the passages it returns, and c
 as [claim:ID] using the ids shown. Before you send the answer, call `validate_citations` with the
 retrieval_id and the ids you cited, and drop anything it reports as invalid. If the brain returns
 no passages, say the company knowledge has no reliable source for it; do not guess.
+If a passage ends with "[value edited by NAME from the source's wording]", say so next to that fact
+(for example "6:30pm, edited by Ada L. from the source's wording").
 If a brain tool says your int3 access expired or was refused, tell the user to reopen int3.
 
 ## Saving: company knowledge or personal memory

@@ -148,3 +148,56 @@ def test_review_is_local_mode_only(client, source, model):
     hosted = _bearer(_sign_in(client, "ada")["access_token"])  # no local_tenant fixture: brindlewood is hosted
     assert client.get("/launcher/review/count", headers=hosted).status_code == 404
     assert client.get("/launcher/review/proposals", headers=hosted).status_code == 404
+
+
+# ── an edited claim says so wherever it is cited (audit of 6769253, item 1) ───────────────────
+
+
+def _search(client, token: str, query: str) -> list[dict]:
+    r = client.post("/v1/search", json={"query": query}, headers=_bearer(token))
+    assert r.status_code == 200, r.text
+    return r.json()["results"]
+
+
+def test_an_edited_claim_is_marked_in_search_brain(client, source, model, ada):
+    from .test_launcher_local import _brain_token
+    pid = _propose(source, model, 6, DOCK, claim("leeds dock", "weekday closing time", "6pm",
+                                                 "the Leeds dock closes at 6pm on weekdays"))
+    r = client.post(f"/launcher/review/proposals/{pid}/edit", json={"value": "7pm"}, headers=ada)
+    assert r.status_code == 200, r.text
+    claim_id = r.json()["claim_id"]
+    with tenant_conn(TENANT) as t:
+        row = t.execute("SELECT value, quote, edited_by, original_value FROM claims WHERE id = %s", (claim_id,)).fetchone()
+    try:
+        # the quote is still the email's words (6pm): the claim records who changed what
+        assert row == {"value": "7pm", "quote": "the Leeds dock closes at 6pm on weekdays",
+                       "edited_by": "ada", "original_value": "6pm"}
+        brain, _ = _brain_token(client, "priya")  # local mode: exactly what Hermes's search_brain calls
+        hit = next(h for h in _search(client, brain, "When does the Leeds dock close on weekdays?")
+                   if h["claimId"] == claim_id)
+        assert hit["content"].endswith("7pm [value edited by Ada L. from the source's wording]"), hit["content"]
+        assert hit["editedBy"] == "Ada L." and hit["originalValue"] == "6pm"
+    finally:
+        with tenant_conn(TENANT) as t:
+            remove_approved_claim(t, claim_id)
+
+
+def test_an_unedited_approval_carries_no_marker_and_the_edit_fields_are_append_only(client, source, model, ada):
+    from .test_launcher_local import _brain_token
+    import psycopg
+    pid = _propose(source, model, 7, DOCK, claim("leeds dock", "weekday closing time", "6pm",
+                                                 "the Leeds dock closes at 6pm on weekdays"))
+    # an "edit" that changes nothing is an ordinary approval
+    r = client.post(f"/launcher/review/proposals/{pid}/edit", json={"value": "6pm"}, headers=ada)
+    claim_id = r.json()["claim_id"]
+    try:
+        brain, _ = _brain_token(client, "priya")
+        hit = next(h for h in _search(client, brain, "When does the Leeds dock close on weekdays?")
+                   if h["claimId"] == claim_id)
+        assert "edited" not in hit["content"] and hit["editedBy"] is None and hit["originalValue"] is None
+        from app.tenants.admin import admin_tenant_conn
+        with admin_tenant_conn(TENANT, vector=False) as a, pytest.raises(psycopg.errors.RaiseException):
+            a.execute("UPDATE claims SET edited_by = 'ada', original_value = '5pm' WHERE id = %s", (claim_id,))
+    finally:
+        with tenant_conn(TENANT) as t:
+            remove_approved_claim(t, claim_id)
