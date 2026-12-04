@@ -59,6 +59,7 @@ def good_report() -> dict:
         "adopt_external_logins": False,
         "model_provider": "anthropic",
         "credential_sources": ["api_key"],
+        "onboarding": {"run": False, "profile_build": "off"},
     }
 
 
@@ -177,6 +178,12 @@ def test_soul_block_routes_company_facts_to_propose_and_personal_ones_to_memory(
     ({"credential_sources": None}, "credentials not reported"),
     ({"hermes_cloud": True}, "connected to Hermes Cloud"),
     ({"hermes_cloud": None}, "connected to Hermes Cloud"),  # the launcher could not read connections.json
+    ({"onboarding": {"run": None, "profile_build": "off"}}, "first-run onboarding chat"),  # unset = fresh install decides
+    ({"onboarding": {"run": True, "profile_build": "off"}}, "first-run onboarding chat"),
+    ({"onboarding": {"run": "false", "profile_build": "off"}}, "first-run onboarding chat"),  # not a bool
+    ({"onboarding": {"run": False, "profile_build": "ask"}}, "build a profile of you"),
+    ({"onboarding": {"run": False, "profile_build": None}}, "build a profile of you"),
+    ({"onboarding": {"run": False}}, "build a profile of you"),
 ])
 def test_every_weakening_is_a_reason(change, reason):
     ok, reasons = local_policy.evaluate({**good_report(), **change}, config.LOCAL_MCP_URL)
@@ -192,6 +199,20 @@ def test_good_report_passes_and_empty_report_fails():
     assert not ok and len(reasons) >= 6
     # hermes_cloud: an older launcher sends no field (tolerated); a current one sends false
     assert local_policy.evaluate({**good_report(), "hermes_cloud": False}, config.LOCAL_MCP_URL) == (True, [])
+
+
+def test_first_run_onboarding_must_be_off_and_an_old_launcher_is_refused():
+    """Hermes Desktop's first-run onboarding chat reserves a Nous trial model on a fresh install
+    (design §3.7). The policy switches it and the profile offer off; posture refuses either switched
+    back on, and refuses a launcher that does not report them (fail closed, approved 2026-12-04)."""
+    cfg = local_policy.policy(config.LOCAL_MCP_URL)["config"]
+    assert cfg["onboarding.run"] is False and cfg["onboarding.profile_build"] == "off"
+    assert local_policy.evaluate(good_report(), config.LOCAL_MCP_URL) == (True, [])
+    old = {k: v for k, v in good_report().items() if k != "onboarding"}
+    assert local_policy.evaluate(old, config.LOCAL_MCP_URL) == (False, [local_policy.ONBOARDING_OLD_LAUNCHER])
+    for bad in (None, [], "off", {}):
+        ok, reasons = local_policy.evaluate({**good_report(), "onboarding": bad}, config.LOCAL_MCP_URL)
+        assert not ok and reasons, bad
 
 
 def test_launch_needs_a_good_fresh_report(client, local_tenant):

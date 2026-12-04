@@ -1,7 +1,7 @@
 //! One-click Hermes install: the Microsoft Store build of Hermes Desktop (product 9PMXK8CZC7KR, the one int3
-//! is validated with) through winget's msstore source, with no window. Anything other than a clean exit
-//! (winget missing, blocked by policy, a store error, a timeout) is a fallback: the caller opens the Store
-//! page instead, as before. The launcher keeps polling hermes::detect() either way, so success is judged by
+//! is validated with) through winget's msstore source, with no window. winget missing or blocked, or a
+//! non-zero exit, is a fallback: the caller opens the Store page instead, as before. A timeout, or a success
+//! Hermes has not confirmed yet, is Pending: the Store may still be installing, so the caller says so. The launcher keeps polling hermes::detect() either way, so success is judged by
 //! Hermes actually being installed, never by winget's word alone.
 //!
 //! What is logged (install.log in the launcher's data folder): the time, winget's exit code and the first
@@ -32,15 +32,20 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// A Store download of a few hundred MB on a slow line; past this the Store page is the better path.
+/// How long winget gets. The package is 2.8 GB (a first install took about 19 min on the test PC). Past
+/// this winget is stopped, but the Store's own install queue carries on without it, so the result is
+/// Pending, not a failure.
 const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    /// winget exited 0.
+    /// winget exited 0 (and, after confirm(), Hermes is really installed).
     Installed,
-    /// winget ran and failed (or timed out): exit code and first line, already cleaned.
+    /// winget ran and failed: exit code and first line, already cleaned. The caller opens the Store page.
     Failed { code: Option<i32>, first: String },
+    /// No answer yet, but the Store may still be installing in the background: winget timed out, or it
+    /// said success and Hermes has not appeared yet. The caller keeps polling detect() and says so.
+    Pending(&'static str),
     /// winget could not be started at all (not installed, or blocked from running).
     Unavailable(String),
 }
@@ -152,9 +157,12 @@ pub fn run(mut progress: impl FnMut(&'static str)) -> Outcome {
     let profile = std::env::var("USERPROFILE").unwrap_or_default();
     let user = std::env::var("USERNAME").unwrap_or_default();
     let first = first_line(&String::from_utf8_lossy(&all), &profile, &user);
+    if timed_out {
+        return Outcome::Pending("winget timed out");
+    }
     match status {
-        Ok(s) if s.success() && !timed_out => Outcome::Installed,
-        Ok(s) => Outcome::Failed { code: s.code(), first: if timed_out { "timed out".into() } else { first } },
+        Ok(s) if s.success() => Outcome::Installed,
+        Ok(s) => Outcome::Failed { code: s.code(), first },
         Err(e) => Outcome::Failed { code: None, first: e.kind().to_string() },
     }
 }
@@ -162,8 +170,9 @@ pub fn run(mut progress: impl FnMut(&'static str)) -> Outcome {
 /// winget's exit 0 is not enough. Seen on this PC (2026-12-04, winget v1.29.380), just after Hermes was
 /// uninstalled: the Store's install queue failed the item with 0x80240024 (WU_E_NO_UPDATE) after 11 s, yet
 /// winget printed "Successfully installed" and exited 0. So a success stands only if Hermes is then actually
-/// installed (`found`, i.e. hermes::detect()) within `tries` checks `wait` apart; otherwise it is a failure,
-/// and the caller falls back to the Store page.
+/// installed (`found`, i.e. hermes::detect()) within `tries` checks `wait` apart. Otherwise it is Pending: the
+/// Store may still be working on it (seen: a queued item finishing minutes later), so the caller keeps
+/// polling detect() and says so rather than implying failure.
 pub fn confirm(outcome: Outcome, mut found: impl FnMut() -> bool, tries: u32, wait: Duration) -> Outcome {
     if outcome != Outcome::Installed {
         return outcome;
@@ -176,7 +185,7 @@ pub fn confirm(outcome: Outcome, mut found: impl FnMut() -> bool, tries: u32, wa
             std::thread::sleep(wait);
         }
     }
-    Outcome::Failed { code: Some(0), first: "winget reported success but Hermes is not installed".into() }
+    Outcome::Pending("winget reported success but Hermes is not installed yet")
 }
 
 /// One line per attempt: `<unix time> winget exit=<code|none|unavailable> first=<cleaned first line>`.
@@ -188,6 +197,7 @@ pub fn log_line(now_secs: u64, outcome: &Outcome) -> String {
             format!("{now_secs} winget exit={c} first={first}\n")
         }
         Outcome::Unavailable(why) => format!("{now_secs} winget exit=unavailable first={why}\n"),
+        Outcome::Pending(why) => format!("{now_secs} winget exit=pending first={why}\n"),
     }
 }
 
@@ -229,9 +239,11 @@ mod tests {
         let mut calls = 0;
         assert_eq!(confirm(Outcome::Installed, || { calls += 1; calls == 3 }, 5, ms), Outcome::Installed);
         assert_eq!(calls, 3);
+        // not there yet is NOT a failure: the Store may still be installing, so the caller keeps polling
         let never = confirm(Outcome::Installed, || false, 3, ms);
-        assert!(matches!(never, Outcome::Failed { code: Some(0), .. }), "{never:?}");
-        assert!(log_line(1, &never).contains("exit=0x00000000 first=winget reported success but Hermes is not installed"));
+        assert_eq!(never, Outcome::Pending("winget reported success but Hermes is not installed yet"));
+        assert_eq!(log_line(1, &never), "1 winget exit=pending first=winget reported success but Hermes is not installed yet\n");
+        assert_eq!(log_line(2, &Outcome::Pending("winget timed out")), "2 winget exit=pending first=winget timed out\n");
         // a failure is passed through untouched, without checking
         let failed = Outcome::Failed { code: Some(1), first: "x".into() };
         assert_eq!(confirm(Outcome::Failed { code: Some(1), first: "x".into() }, || panic!("not called"), 3, ms), failed);

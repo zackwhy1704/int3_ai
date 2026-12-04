@@ -34,8 +34,9 @@ Hermes** instead of the sign-in screen.
 1. Click **Install Hermes (free, Microsoft Store)**. int3 installs Hermes Agent (publisher **Nous Research
    Inc.**) from the Microsoft Store for you, in the background: no Store window, no Microsoft account and
    nothing to accept. The line under the button shows what it is doing and for how long.
-2. Wait. Hermes is a large download (about 2.8 GB), so the first install takes a while: about 19 minutes on
-   our test PC's Wi-Fi. You can keep working meanwhile.
+2. Wait: allow ~20 minutes for the first Hermes download (2.8 GB). You can keep working meanwhile. If int3
+   says **Still installing in the background**, that's normal on a first install: leave int3 open and it
+   carries on by itself.
 3. int3 moves on to **Sign in** by itself once Hermes is installed. You don't need to open Hermes or set
    anything up in it.
 

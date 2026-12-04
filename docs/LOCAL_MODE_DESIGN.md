@@ -666,11 +666,15 @@ fixed in the launcher:
 - **How it installs:** the Get Hermes button runs
   `winget install --id 9PMXK8CZC7KR -s msstore --accept-package-agreements --accept-source-agreements --silent`
   with no window. Product 9PMXK8CZC7KR is the Microsoft Store listing of the build we validate.
-- **Falling back:** if winget is missing or blocked, exits non-zero, or runs past 20 minutes, the launcher opens
-  the Store page instead, as before. The launcher keeps polling `hermes::detect()` either way.
+- **Falling back:** if winget is missing or blocked, or exits non-zero, the launcher opens the Store page
+  instead, as before. The launcher keeps polling `hermes::detect()` either way.
 - **winget's exit 0 is not trusted.** Right after an uninstall, the Store's queue failed the item with
   `0x80240024` (WU_E_NO_UPDATE) after 11 s, yet winget printed "Successfully installed" and exited 0. A
   success therefore stands only if `detect()` finds Hermes within about 90 s (`install::confirm`).
+- **Still installing, not failed:** a winget timeout (20 min) or a success Hermes hasn't confirmed is
+  `Pending`. The Store's install queue carries on without winget (one queued item here finished minutes
+  after its winget had given up). The page keeps polling and says "Still installing in the background,
+  this can take 20+ minutes on a first install".
 - **Logging:** `%APPDATA%\int3\install.log` holds the time, the exit code and winget's first output line,
   with the profile path and user name removed.
 - **Why not Nous's `install.ps1`:** `scripts/install.ps1:1` is "git checkout + venv + hermes command on
@@ -706,8 +710,14 @@ separate onboardings:
      (`website/docs/user-guide/configuration.md:3416-3424`, default at `hermes_cli/config_defaults.py:2267-2271`).
    - A related documented key, `onboarding.profile_build: "off"` (`configuration.md:3422`), stops the
      first-message offer to build a user profile into memory.
-   - **Proposed, not yet applied:** add `onboarding.run: false` and `onboarding.profile_build: "off"` to the
-     local policy config, and report both in posture.
+   - **Applied (approved 2026-12-04):** the local policy sets `onboarding.run: false` and
+     `onboarding.profile_build: "off"` (`local_policy.py` `ONBOARDING_CONFIG`). The launcher reports both as
+     Hermes reads them (`local.rs` `onboarding_fields`). Posture refuses either one switched back on, and
+     refuses a launcher that doesn't report them (fail closed).
+   - **YAML trap:** Hermes reads config.yaml with PyYAML (YAML 1.1), where a bare `off` is the boolean
+     false, which Hermes treats as "ask". The launcher's parser (YAML 1.2) would read the same text as the
+     string "off". So the launcher counts "off" only when the file visibly quotes it, as `hermes config set`
+     writes it (`profile_build: "off"`, checked live on v0.23.5).
 
 ### 3.8 Server changes
 

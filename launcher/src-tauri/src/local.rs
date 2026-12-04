@@ -622,7 +622,53 @@ pub fn build_report_full(config_yaml: &str, env_text: &str, auth_json: &str, plu
         "memory_url": env_get(env_text, MEMORY_URL_KEY).unwrap_or_default(),
         "memory_plugin_intact": plugin_intact,
         "hermes_cloud": hermes_cloud,
+        "onboarding": onboarding_fields(&cfg, config_yaml),
     })
+}
+
+/// Hermes's first-run settings as Hermes reads them (design §3.7, @v0.23.5): `run` only when it is a bool
+/// (hermes_cli/onboarding_run.py `_explicit_run`), else null; `profile_build` is "off" only for the string
+/// "off" in any case or spacing, anything else "ask" (agent/onboarding.py `profile_build_mode`). An
+/// unreadable config reports nulls, which the server refuses.
+///
+/// Hermes reads config.yaml with PyYAML (YAML 1.1), where a bare `off` is the bool false, so Hermes
+/// treats `profile_build: off` as "ask". serde_yaml (YAML 1.2) reads the same text as the string "off".
+/// So "off" counts only when the file visibly quotes it (as `hermes config set` writes it:
+/// `profile_build: "off"`); anything we cannot prove quoted reports "ask".
+pub fn onboarding_fields(cfg: &Value, config_yaml: &str) -> Value {
+    if cfg.is_null() {
+        return json!({"run": null, "profile_build": null});
+    }
+    let run = get(cfg, &["onboarding", "run"]).filter(|v| v.is_boolean()).cloned().unwrap_or(Value::Null);
+    let off = get(cfg, &["onboarding", "profile_build"]).and_then(Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("off"))
+        && quoted_in_block(config_yaml, "onboarding", "profile_build");
+    json!({"run": run, "profile_build": if off { "off" } else { "ask" }})
+}
+
+/// Whether `key` directly under the top-level block `section:` has a quoted value in this YAML text.
+/// Block style only (what Hermes writes); a flow-style section is not proven quoted, so it is false.
+fn quoted_in_block(yaml: &str, section: &str, key: &str) -> bool {
+    let mut inside = false;
+    for line in yaml.lines() {
+        let body = line.trim_end();
+        if body.trim_start().is_empty() || body.trim_start().starts_with('#') {
+            continue;
+        }
+        if !line.starts_with([' ', '\t']) {
+            inside = body.split_once(':').is_some_and(|(k, rest)| k.trim() == section && rest.trim().is_empty());
+            continue;
+        }
+        if inside {
+            if let Some((k, v)) = body.trim_start().split_once(':') {
+                if k.trim() == key {
+                    let v = v.trim_start();
+                    return v.starts_with('"') || v.starts_with('\'');
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Does the PC hold a login Hermes could adopt for this provider? Existence only; never read.
@@ -1029,6 +1075,26 @@ mod tests {
         let claude = |p: &str| p == "anthropic";
         assert!(cloud_credentials("", &[], &Value::Null, false, &claude).is_empty());
         assert_eq!(cloud_credentials("", &[], &Value::Null, true, &claude), vec!["Claude Code login"]);
+    }
+
+    #[test]
+    fn the_report_reads_the_onboarding_switches_as_hermes_does() {
+        let ob = |y: &str| build_report(y, "", vec![], "int3_brain", false)["onboarding"].clone();
+        // exactly what `hermes config set` wrote on v0.23.5 (2026-12-04)
+        assert_eq!(ob("onboarding:\n  profile_build: \"off\"\n  run: false\n"), json!({"run": false, "profile_build": "off"}));
+        assert_eq!(ob("onboarding:\n  profile_build: 'OFF '\n  run: false\n")["profile_build"], json!("off"));
+        // missing = Hermes's defaults: run unset (fresh install decides), the offer on
+        assert_eq!(ob("model:\n  provider: x\n"), json!({"run": null, "profile_build": "ask"}));
+        // PyYAML reads a bare off as the bool false, which Hermes treats as "ask"
+        assert_eq!(ob("onboarding:\n  profile_build: off\n  run: false\n")["profile_build"], json!("ask"));
+        assert_eq!(ob("onboarding: {profile_build: \"off\", run: false}\n")["profile_build"], json!("ask"));
+        // only a bool is a decision for run; a string is not
+        assert_eq!(ob("onboarding:\n  run: \"false\"\n")["run"], Value::Null);
+        assert_eq!(ob("onboarding:\n  run: true\n")["run"], json!(true));
+        // a profile_build elsewhere does not count
+        assert_eq!(ob("other:\n  profile_build: \"off\"\nonboarding:\n  profile_build: off\n")["profile_build"], json!("ask"));
+        // unreadable config: nulls, which the server refuses
+        assert_eq!(ob("onboarding: [\n"), json!({"run": null, "profile_build": null}));
     }
 
     #[test]

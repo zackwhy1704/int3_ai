@@ -72,6 +72,20 @@ LOCAL_MODEL_CONFIG = {
 # What the launcher reports for those three (report["network_fetches"]) when they are set as above.
 LOCAL_MODEL_FETCHES = {"model_catalog": False, "plugin_update_check_hours": 0, "update_check": False}
 
+# Hermes Desktop's first-run onboarding (docs/LOCAL_MODE_DESIGN.md §3.7, cited @v0.23.5):
+# - onboarding.run: on a fresh install Desktop opens an onboarding chat and reserves a Nous free-tier trial,
+#   a cloud model (hermes_cli/onboarding_run.py:41-51). The settings int3 writes don't make a home
+#   "used" (hermes_cli/install_state.py:34-41), so without this a new partner PC gets it. `false` = never
+#   show it ("managed installs can pin it"). Hermes reads it from the ROOT profile's config.yaml, which
+#   is the home the launcher reports.
+# - onboarding.profile_build: "off" stops the first-message offer to build a user profile into memory
+#   (agent/onboarding.py profile_build_mode: only the string "off", any case, counts as off).
+ONBOARDING_CONFIG = {"onboarding.run": False, "onboarding.profile_build": "off"}
+# What the launcher reports (report["onboarding"]) when they are set as above.
+ONBOARDING_REPORT = {"run": False, "profile_build": "off"}
+ONBOARDING_OLD_LAUNCHER = ("this version of int3 can't check Hermes's first-run setup. Update int3, then "
+                           "click Launch Hermes again")
+
 SOUL_BEGIN = "<!-- int3:begin (managed by the int3 launcher; edits inside are replaced) -->"
 SOUL_END = "<!-- int3:end -->"
 SOUL_BLOCK = """## Company knowledge (int3)
@@ -125,6 +139,9 @@ def policy(mcp_url: str, allowed_sources: tuple[str, ...] | list[str] = DEFAULT_
             # No silent second model (design §3.1): when the chosen model fails, Hermes says so.
             "fallback_providers": [],
             "skills.inline_shell": False,
+            # Desktop's first-run onboarding chat and the first-message profile offer (design §3.7):
+            # documented switches, website/docs/user-guide/configuration.md:3416-3424 @v0.23.5.
+            **ONBOARDING_CONFIG,
             f"mcp_servers.{MCP_SERVER_NAME}": {
                 "url": mcp_url,
                 "headers": {"Authorization": "Bearer ${INT3_BRAIN_TOKEN}"},
@@ -205,6 +222,22 @@ def _local_model_reasons(report: dict[str, Any]) -> list[str]:
     return reasons
 
 
+def _onboarding_reasons(report: dict[str, Any]) -> list[str]:
+    """Hermes's first-run onboarding chat (with its Nous trial) and the profile offer must both be off.
+    Fail closed: a launcher that does not report them is refused (approved 2026-12-04)."""
+    ob = report.get("onboarding")
+    if not isinstance(ob, dict):
+        return [ONBOARDING_OLD_LAUNCHER]
+    reasons = []
+    if ob.get("run") is not ONBOARDING_REPORT["run"]:
+        reasons.append("Hermes's first-run onboarding chat is switched back on (onboarding.run). It can start a "
+                       "Nous trial model. Reopen int3 to switch it off")
+    if ob.get("profile_build") != ONBOARDING_REPORT["profile_build"]:
+        reasons.append("Hermes's offer to build a profile of you is switched back on (onboarding.profile_build). "
+                       "Reopen int3 to switch it off")
+    return reasons
+
+
 def evaluate(report: dict[str, Any], mcp_url: str,
              allowed_sources: tuple[str, ...] | list[str] = DEFAULT_ALLOWED_SOURCES,
              memory_url: str = "") -> tuple[bool, list[str]]:
@@ -278,6 +311,8 @@ def evaluate(report: dict[str, Any], mcp_url: str,
     # the launcher reports. Tolerated only when absent, so an older launcher's report still passes.
     if "hermes_cloud" in report and report.get("hermes_cloud") is not False:
         reasons.append(CLOUD_REASON)
+
+    reasons += _onboarding_reasons(report)
 
     # Tolerated only when absent (a launcher older than M3 does not report it).
     if "fallback_providers_count" in report and report.get("fallback_providers_count") != 0:

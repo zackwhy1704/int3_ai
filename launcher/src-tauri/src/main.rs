@@ -145,8 +145,9 @@ fn open_hermes_store() -> Result<(), Value> {
 }
 
 /// One click: install the Store build of Hermes with winget, hidden (install.rs), sending each stage to the
-/// page as `int3-install-progress`. Any failure opens the Store page instead (the old behaviour) and says
-/// so. The page keeps polling hermes_present either way; that, not winget, decides when Hermes is there.
+/// page as `int3-install-progress`. winget missing, blocked or failing opens the Store page instead (the old
+/// behaviour). A timeout or an unconfirmed success returns `pending`: the Store may still be installing.
+/// The page keeps polling hermes_present either way; that, not winget, decides when Hermes is there.
 #[tauri::command]
 async fn install_hermes(app: tauri::AppHandle) -> Result<Value, Value> {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,11 +171,15 @@ async fn install_hermes(app: tauri::AppHandle) -> Result<Value, Value> {
         std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("install.log"))?
             .write_all(install::log_line(now, &outcome).as_bytes())
     });
-    if outcome == install::Outcome::Installed {
-        return Ok(json!({"installed": true}));
+    match outcome {
+        install::Outcome::Installed => Ok(json!({"installed": true})),
+        // The page keeps polling hermes_present and says Hermes is still installing in the background.
+        install::Outcome::Pending(_) => Ok(json!({"installed": false, "pending": true})),
+        _ => {
+            open_hermes_store()?;
+            Ok(json!({"installed": false, "fallback": "store"}))
+        }
     }
-    open_hermes_store()?;
-    Ok(json!({"installed": false, "fallback": "store"}))
 }
 
 /// Is Hermes Desktop installed? No sign-in needed: the "Get Hermes" screen polls this every 3 s before
