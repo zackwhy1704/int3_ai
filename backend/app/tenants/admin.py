@@ -120,6 +120,7 @@ def init() -> None:
             GRANT SELECT ON ingest_sources TO {r};
             GRANT SELECT, INSERT ON ingest_audit TO {r};
             GRANT USAGE ON SEQUENCE ingest_audit_id_seq TO {r};
+            GRANT SELECT, INSERT, UPDATE, DELETE ON ingest_mail_failures TO {r};
         """).format(r=sql.Identifier(config.CONTROL_ROLE))
         )
         # key_writer OWNS the SECURITY DEFINER key functions (consume_key_link,

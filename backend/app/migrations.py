@@ -26,7 +26,8 @@ TENANT_VERSION = 7
 # v5: hermes_compat.local_state (a local-mode verdict per release, separate from the hosted `state`).
 # v6: launcher_posture.package_version and brain_audit.validated (local-mode citations).
 # v7: M5 ingestion: ingest_sources and ingest_audit.
-CONTROL_VERSION = 7
+# v8: ingest_mail_failures (retry a forward whose handling raised, up to INGEST_MAX_ATTEMPTS).
+CONTROL_VERSION = 8
 
 
 def ensure_table(conn) -> None:

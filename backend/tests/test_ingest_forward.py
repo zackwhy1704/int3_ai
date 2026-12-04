@@ -156,3 +156,76 @@ def test_the_fake_mailbox_refuses_path_tricks(tmp_path):
             box.ack(bad)
     with pytest.raises(ValueError):
         mailbox.from_config("imap:somewhere")
+
+
+# ── a message whose handling raised is retried, not lost (audit of 6769253, item 2) ───────────
+
+
+class _ForcedDbError:
+    """Replaces forward.ingest_conn: the tenant DB is 'down' for the first `times` calls."""
+
+    def __init__(self, times: int):
+        self.left = times
+
+    def __call__(self, tenant_id):
+        import psycopg
+        if self.left > 0:
+            self.left -= 1
+            raise psycopg.OperationalError("forced: tenant database unavailable")
+        from app.db import ingest_conn
+        return ingest_conn(tenant_id)
+
+
+def _failures() -> list[dict]:
+    with control_conn() as c:
+        return c.execute("SELECT attempts, last_error FROM ingest_mail_failures").fetchall()
+
+
+@pytest.fixture()
+def no_failures():
+    from app.tenants.admin import admin_conn
+    yield
+    with admin_conn(config.CONTROL_DB) as c:
+        c.execute("DELETE FROM ingest_mail_failures")
+        c.execute("DELETE FROM ingest_audit WHERE action = 'error' AND detail LIKE 'gave up%%'")
+
+
+def test_a_db_error_keeps_the_message_and_the_next_run_handles_it(source, model, tmp_path, monkeypatch, no_failures):
+    box = mailbox.DirectoryMailbox(tmp_path)
+    (tmp_path / "new" / "1.eml").write_bytes(mail(source, n=21))
+    model.claims = [claim("leeds dock", "weekday closing time", "6pm", "the Leeds dock closes at 6pm on weekdays")]
+    monkeypatch.setattr(forward, "ingest_conn", _ForcedDbError(times=1))
+    assert worker.run_once(box) == {"mail_retry_later": 1}
+    assert [p.name for p in (tmp_path / "new").iterdir()] == ["1.eml"]   # not acked: still waiting
+    assert list((tmp_path / "done").iterdir()) == []
+    assert _failures() == [{"attempts": 1, "last_error": "OperationalError"}]
+    assert _items() == []
+    # the database is back: the same message is handled, acked, and its failure record cleared
+    assert worker.run_once(box) == {"mail_pending": 1, "item_proposed": 1}
+    assert [p.name for p in (tmp_path / "done").iterdir()] == ["1.eml"]
+    assert _failures() == []
+    assert len(_items()) == 1
+
+
+def test_a_message_that_keeps_failing_is_given_up_after_the_limit_and_audited(source, tmp_path, monkeypatch,
+                                                                                no_failures):
+    monkeypatch.setattr(config, "INGEST_MAX_ATTEMPTS", 5)
+    box = mailbox.DirectoryMailbox(tmp_path)
+    (tmp_path / "new" / "1.eml").write_bytes(mail(source, n=22))
+    monkeypatch.setattr(forward, "ingest_conn", _ForcedDbError(times=99))
+    for attempt in range(1, 5):
+        assert worker.run_once(box) == {"mail_retry_later": 1}, attempt
+        assert (tmp_path / "new" / "1.eml").exists()
+    assert worker.run_once(box) == {"mail_given_up": 1}
+    assert not (tmp_path / "new" / "1.eml").exists() and (tmp_path / "done" / "1.eml").exists()
+    assert _failures() == []
+    with control_conn() as c:
+        row = c.execute("SELECT detail FROM ingest_audit WHERE action = 'error' ORDER BY id DESC LIMIT 1").fetchone()
+    assert row["detail"] == "gave up after 5 attempts: OperationalError"
+
+
+def test_with_no_mailbox_configured_the_worker_still_proposes_from_pending_items(source, model):
+    from app.ingest import store as st
+    model.claims = [claim("leeds dock", "weekday closing time", "6pm", "the Leeds dock closes at 6pm on weekdays")]
+    st.accept(source, external_id="<nobox@x>", body=DOCK)
+    assert worker.run_once(None) == {"item_proposed": 1}

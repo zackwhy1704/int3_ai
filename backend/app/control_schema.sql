@@ -421,3 +421,14 @@ CREATE TABLE IF NOT EXISTS ingest_audit (
     output_tokens int
 );
 CREATE INDEX IF NOT EXISTS ingest_audit_source_day ON ingest_audit(source_id, at);
+
+-- v8 (M5): a forwarded message whose handling RAISED (e.g. the database was down) is not acked: it stays in
+-- the mailbox and is retried on the next worker run, up to INGEST_MAX_ATTEMPTS; then it is acked and an
+-- 'error' audit row records that it was given up. Keyed by a hash of the mailbox-local id; no content.
+CREATE TABLE IF NOT EXISTS ingest_mail_failures (
+    uid_hash   text PRIMARY KEY,
+    attempts   int NOT NULL,
+    last_error text NOT NULL,
+    first_at   timestamptz NOT NULL DEFAULT now(),
+    last_at    timestamptz NOT NULL DEFAULT now()
+);

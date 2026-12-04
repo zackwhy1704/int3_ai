@@ -95,7 +95,7 @@ def test_control_migrations_are_applied_by_migrate_and_required_by_the_commands(
         tenants_admin.migrate()
         assert f"migrated control: v3 -> v{migrations.CONTROL_VERSION}" in capsys.readouterr().out
         with admin_conn(config.CONTROL_DB) as c:
-            assert migrations.current(c) == migrations.CONTROL_VERSION == 7
+            assert migrations.current(c) == migrations.CONTROL_VERSION
             check = c.execute("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint"
                               " WHERE conname = 'brain_audit_outcome_check'").fetchone()["d"]
             assert "'not_found'" in check

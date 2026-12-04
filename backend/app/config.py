@@ -84,6 +84,8 @@ INGEST_DAILY_CAP = int(os.environ.get("INGEST_DAILY_CAP", "20"))
 INGEST_MAILBOX = os.environ.get("INGEST_MAILBOX", "")
 INGEST_FORWARD_DOMAIN = os.environ.get("INGEST_FORWARD_DOMAIN", "")
 INGEST_TRUSTED_AUTHSERV_ID = os.environ.get("INGEST_TRUSTED_AUTHSERV_ID", "")
+# A forward whose handling raised is retried on later runs this many times in all, then given up (audited).
+INGEST_MAX_ATTEMPTS = int(os.environ.get("INGEST_MAX_ATTEMPTS", "5"))
 # The brain MCP endpoint the launcher writes into the local Hermes config.
 LOCAL_MCP_URL = os.environ.get("LOCAL_MCP_URL", "http://127.0.0.1:8200/mcp")
 # Public base URL of the key-intake service; the BYOK link the launcher opens is <base>/key/<token>.
