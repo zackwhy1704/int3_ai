@@ -112,6 +112,28 @@ scope it will go into (for example "Company-wide" or "Operations").
 - **Wrong scope: choose No**, then tell the assistant which scope to use. **Don't use "Other"**: anything
   typed under Other is discarded, and nothing is saved.
 
+## Forwarding email to the company brain
+
+Your int3 admin can give your team a forwarding address. Forward an email to it, and int3 suggests the facts
+in that email for the company brain. Nothing is saved until the scope's owner approves it in the **Review**
+tab in int3.
+
+- **Forward from your company email address only.** int3 accepts a forward only when it comes from the
+  company address you were invited with and your company's mail server vouches for it. If you forward from a
+  personal address (for example Gmail), the email is dropped without being read and nothing is saved.
+- **Quarantine.** Before anything else happens, int3 checks each email for sensitive information, such as
+  NRIC/FIN numbers, card numbers, passwords, pay, HR or medical details, and lists of personal data. If the
+  email has any, int3 quarantines it:
+  - its text is not kept and is never sent to an AI model;
+  - only the kind of information is recorded, never the content;
+  - a quarantined email is never released.
+
+  If the AI spots sensitive information that these checks missed, int3 quarantines the email in the same
+  way. To save a fact from a quarantined email, tell the assistant the fact yourself, without the sensitive part.
+- **int3's AI processes forwarded emails.** int3 sends the text of forwarded emails to int3's cloud AI
+  provider to find the facts, whatever AI model you chose for your own chats, even a model running on this
+  PC. int3 deletes the email text after 14 days.
+
 ## Don't use Hermes Cloud backup
 
 Don't use **Move to Hermes Cloud** in Hermes (Settings › Backup & Transfer). It copies your whole Hermes
