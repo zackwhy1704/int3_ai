@@ -11,6 +11,7 @@ mod hermes;
 mod install;
 mod local;
 mod registry;
+mod review;
 mod update;
 
 use api::{ApiError, Session};
@@ -456,6 +457,40 @@ async fn install_update(app: tauri::AppHandle) -> Value {
     .await
 }
 
+/// The Review badge (M5): {owner, pending}. A Windows notification when more proposals are waiting than at
+/// the last check (review::should_notify). The page polls this every 60 s and on focus.
+#[tauri::command]
+async fn review_count(app: tauri::AppHandle, session: State<'_, Session>) -> Result<Value, Value> {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use tauri_plugin_notification::NotificationExt;
+    static LAST_SEEN: AtomicI64 = AtomicI64::new(0);
+    let r = session.authed(Method::GET, "/launcher/review/count", None).await.map_err(err)?;
+    let pending = r["pending"].as_i64().unwrap_or(0);
+    let last = LAST_SEEN.swap(pending, Ordering::SeqCst);
+    if r["owner"] == true && review::should_notify(last, pending) {
+        let _ = app.notification().builder().title("int3: facts to review").body(review::notice_body(pending)).show();
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+async fn review_list(session: State<'_, Session>) -> Result<Value, Value> {
+    session.authed(Method::GET, "/launcher/review/proposals", None).await.map_err(err)
+}
+
+/// One decision on one proposal: approve, edit (value + condition, then approve) or reject.
+#[tauri::command]
+async fn review_decide(session: State<'_, Session>, id: String, action: String, value: Option<String>,
+                       condition: Option<String>, supersede_anyway: Option<bool>) -> Result<Value, Value> {
+    let path = review::decision_path(&id, &action).ok_or_else(|| fail("not a review action"))?;
+    let mut body = json!({"supersede_anyway": supersede_anyway.unwrap_or(false)});
+    if action == "edit" {
+        body["value"] = json!(value.unwrap_or_default());
+        body["condition"] = json!(condition);
+    }
+    session.authed(Method::POST, &path, Some(body)).await.map_err(err)
+}
+
 /// Open Hermes's own Providers settings, so the model key or sign-in never passes through int3.
 #[tauri::command]
 fn open_providers() -> Result<(), Value> {
@@ -485,8 +520,9 @@ async fn sign_out(session: State<'_, Session>) -> Result<Value, Value> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .manage(Session::new(load_server()))
-        .invoke_handler(tauri::generate_handler![status, sign_in, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out, app_version, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![status, sign_in, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out, app_version, check_update, install_update, review_count, review_list, review_decide])
         .run(tauri::generate_context!())
         .expect("error while running the int3 launcher");
 }

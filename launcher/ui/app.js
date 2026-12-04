@@ -44,9 +44,10 @@ function untilHermesInstalled() {
 
 function tab(name) {
   for (const b of document.querySelectorAll('.nav')) b.classList.toggle('active', b.dataset.tab === name)
-  for (const t of ['library', 'memory', 'account']) $(`tab-${t}`).hidden = t !== name
+  for (const t of ['library', 'memory', 'review', 'account']) $(`tab-${t}`).hidden = t !== name
   if (name === 'account') loadAccount()
   if (name === 'memory') loadMemory()
+  if (name === 'review') loadReview()
 }
 
 function message(e) {
@@ -227,12 +228,18 @@ async function refreshHermesLine() {
   }
 }
 
+let reviewTimer = null
 async function enterApp() {
   const me = await call('me')
   renderMe(me)
   show('app')
   tab('library')
   refreshHermesLine()
+  refreshReviewBadge()
+  if (!reviewTimer) {
+    reviewTimer = setInterval(refreshReviewBadge, 60_000)
+    window.addEventListener('focus', refreshReviewBadge)
+  }
 }
 
 async function launch(restart) {
@@ -343,6 +350,117 @@ async function loadMemory() {
   }
 }
 
+// M5 Review (docs/M5_M365_INGEST_DESIGN.md §5): a scope owner's pending proposals, one decision at a time.
+// The badge polls every 60 s and on focus; Rust shows a Windows notification when more are waiting.
+async function refreshReviewBadge() {
+  if (launchMode !== 'local') return
+  try {
+    const r = await invoke('review_count')
+    $('nav-review').hidden = !r.owner
+    $('review-badge').hidden = !r.pending
+    $('review-badge').textContent = r.pending ? String(r.pending) : ''
+  } catch (e) { /* signed out or offline: the badge just stays as it was */ }
+}
+
+function reviewNotice(text, isError) {
+  const msg = $('review-msg')
+  msg.hidden = !text
+  msg.className = isError ? 'notice error' : 'notice'
+  msg.textContent = text || ''
+}
+
+async function decide(p, action, extra) {
+  try {
+    await invoke('review_decide', { id: p.proposal_id, action, ...extra })
+    reviewNotice(action === 'reject' ? 'Rejected.' : 'Approved: it is now company knowledge.')
+    await loadReview(true)
+    refreshReviewBadge()
+  } catch (e) {
+    const m = message(e)
+    if (/document-authority/.test(m) && action !== 'reject') {
+      // The scope's current value comes from a formal document: replacing it is an explicit second step.
+      reviewNotice('The current value comes from a formal document. Replace it with this one anyway?', true)
+      const yes = text(document.createElement('button'), 'Replace it anyway')
+      yes.className = 'danger small'
+      yes.onclick = () => decide(p, action, { ...extra, supersedeAnyway: true })
+      $('review-msg').append(' ', yes)
+      return
+    }
+    reviewNotice(m, true)
+  }
+}
+
+function reviewCard(p) {
+  const li = document.createElement('li')
+  li.className = 'review-card'
+  li.append(text(document.createElement('p'), p.statement))
+  const who = text(document.createElement('p'),
+    `Proposed by ${p.proposer_name}${p.sources.length ? ' · ' + p.sources.map(s => s.label).join(', ') : ''}`
+    + ` · ${new Date(p.created_at).toLocaleString()}`)
+  who.className = 'muted small'
+  li.append(who)
+  for (const s of p.sources) {
+    if (s.context) {
+      const q = text(document.createElement('blockquote'), s.context)
+      q.className = 'small'
+      li.append(q)
+    }
+  }
+  if (!p.sources.length && p.quote) li.append(text(document.createElement('blockquote'), p.quote))
+  if (p.conflict) {
+    const c = text(document.createElement('p'),
+      `Would replace: ${p.conflict.existing_value} (${p.conflict.authority}: ${p.conflict.doc_title})`)
+    c.className = 'hermes-note small'
+    li.append(c)
+  }
+  const actions = document.createElement('div')
+  actions.className = 'actions'
+  const approve = text(document.createElement('button'), 'Approve')
+  approve.className = 'primary small'
+  approve.onclick = () => decide(p, 'approve', {})
+  const edit = text(document.createElement('button'), 'Edit…')
+  edit.className = 'secondary small'
+  edit.onclick = () => {
+    const form = document.createElement('div')
+    form.className = 'review-edit'
+    const v = document.createElement('input')
+    v.value = p.value
+    v.setAttribute('aria-label', 'Value')
+    const save = text(document.createElement('button'), 'Save and approve')
+    save.className = 'primary small'
+    save.onclick = () => decide(p, 'edit', { value: v.value, condition: null })
+    form.append(v, save)
+    edit.replaceWith(form)
+  }
+  const reject = text(document.createElement('button'), 'Reject')
+  reject.className = 'danger small'
+  reject.onclick = () => decide(p, 'reject', {})
+  actions.append(approve, edit, reject)
+  li.append(actions)
+  return li
+}
+
+async function loadReview(keepNotice) {
+  const root = $('review-scopes')
+  root.replaceChildren()
+  if (!keepNotice) reviewNotice('')
+  try {
+    const r = await invoke('review_list')
+    let n = 0
+    for (const s of r.scopes) {
+      const h = text(document.createElement('h2'), s.name)
+      const list = document.createElement('ul')
+      list.className = 'devices'
+      for (const p of s.proposals) { list.append(reviewCard(p)); n++ }
+      if (!s.proposals.length) list.append(text(document.createElement('li'), 'Nothing waiting.'))
+      root.append(h, list)
+    }
+    if (!n && !keepNotice) reviewNotice('Nothing is waiting for your review.')
+  } catch (e) {
+    reviewNotice(message(e), true)
+  }
+}
+
 function memoryError(e) {
   const msg = $('memory-msg')
   msg.hidden = false
@@ -356,6 +474,8 @@ async function signOut() {
   $('signin-error').hidden = true
   $('launch-msg').hidden = true // the previous user's launch notice must not carry over
   $('brain-msg').hidden = true
+  $('nav-review').hidden = true // the next user's own count decides
+  $('review-badge').hidden = true
   show('signin')
 }
 
@@ -412,6 +532,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   $('restart-ok').onclick = () => { $('restart-dialog').close(); launch(true) }
   $('restart-cancel').onclick = () => $('restart-dialog').close()
   $('memory-refresh').onclick = loadMemory
+  $('review-refresh').onclick = () => loadReview()
   $('memory-clear').onclick = () => $('clear-dialog').showModal()
   $('clear-cancel').onclick = () => $('clear-dialog').close()
   $('clear-ok').onclick = async () => {

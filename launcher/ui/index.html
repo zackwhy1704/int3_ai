@@ -59,6 +59,7 @@
       <nav>
         <button class="nav active" data-tab="library">Library</button>
         <button class="nav" data-tab="memory" id="nav-memory" hidden>Memory</button>
+        <button class="nav" data-tab="review" id="nav-review" hidden>Review <span id="review-badge" class="badge" hidden></span></button>
         <button class="nav" data-tab="account">Account</button>
       </nav>
       <div class="whoami">
@@ -99,6 +100,17 @@
         <div class="actions">
           <button id="memory-refresh" class="secondary">Refresh</button>
           <button id="memory-clear" class="danger" hidden>Delete all</button>
+        </div>
+      </section>
+
+      <section id="tab-review" class="tab" hidden>
+        <h1>Review</h1>
+        <p class="muted">Facts proposed for the scopes you own: from colleagues in Hermes, and from emails forwarded
+          to int3. Nothing becomes company knowledge until you approve it. Each fact is decided on its own.</p>
+        <p id="review-msg" class="notice" role="status" hidden></p>
+        <div id="review-scopes"></div>
+        <div class="actions">
+          <button id="review-refresh" class="secondary">Refresh</button>
         </div>
       </section>
 

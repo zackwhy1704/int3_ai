@@ -11,6 +11,10 @@ Auth:
 
 Local mode (/launcher/local/*): the launcher writes the policy into the user's own Hermes, reports
 what it reads back, and only a good report gets a brain token (docs/LOCAL_MODE_DESIGN.md).
+
+Review (/launcher/review/*, local mode, M5): the one exception to "never brain content": a scope OWNER's
+queue of pending proposals for the scopes they own (statement, quote, the source's context), and their
+decisions, through app.capture exactly as approval in Hermes chat (docs/M5_M365_INGEST_DESIGN.md §5).
 """
 
 import json
@@ -25,6 +29,7 @@ from pydantic import BaseModel, Field
 from .. import config
 from ..auth.principal import Principal, _bearer, _principal_for, _tenant_name
 from ..db import control_conn, tenant_conn
+from ..ingest import review
 from . import local_policy, memory, tokens
 from .brain_auth import brain_principal, record_for
 
@@ -429,3 +434,48 @@ def memory_delete(body: MemoryDelete, p: Principal = Depends(launcher_principal)
             raise HTTPException(404, "memory not found")
     memory.audit(p.tenant_id, p.user_id, action, n, "user", _device_id(p))
     return {"deleted": n}
+
+
+# ── review (M5): a scope owner's proposals queue ────────────────────────────
+
+
+class ReviewDecision(BaseModel):
+    supersede_anyway: bool = False
+
+
+class ReviewEdit(BaseModel):
+    value: str = Field(min_length=1, max_length=500)
+    condition: str | None = Field(default=None, max_length=200)
+    supersede_anyway: bool = False
+
+
+@router.get("/review/count")
+def review_count(p: Principal = Depends(launcher_principal)) -> dict:
+    """{"owner": does this user own a scope, "pending": proposals waiting in their scopes} (the badge)."""
+    _require_local(p)
+    return review.count(p)
+
+
+@router.get("/review/proposals")
+def review_proposals(p: Principal = Depends(launcher_principal)) -> dict:
+    _require_local(p)
+    return review.queue(p)
+
+
+@router.post("/review/proposals/{proposal_id}/approve")
+def review_approve(proposal_id: str, body: ReviewDecision, p: Principal = Depends(launcher_principal)) -> dict:
+    _require_local(p)
+    return review.approve(p, proposal_id, body.supersede_anyway)
+
+
+@router.post("/review/proposals/{proposal_id}/edit")
+def review_edit(proposal_id: str, body: ReviewEdit, p: Principal = Depends(launcher_principal)) -> dict:
+    """Edit the value (and condition), then approve: one decision."""
+    _require_local(p)
+    return review.edit_and_approve(p, proposal_id, body.value, body.condition, body.supersede_anyway)
+
+
+@router.post("/review/proposals/{proposal_id}/reject")
+def review_reject(proposal_id: str, p: Principal = Depends(launcher_principal)) -> dict:
+    _require_local(p)
+    return review.reject(p, proposal_id)

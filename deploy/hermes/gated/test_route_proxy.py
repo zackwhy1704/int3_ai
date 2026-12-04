@@ -125,7 +125,11 @@ SHARED = [("GET", "/launcher/healthz"), ("POST", "/launcher/auth/invite"), ("POS
 LOCAL_ONLY = [("GET", "/launcher/local/policy"), ("POST", "/launcher/local/posture"),
               ("POST", "/launcher/local/launch"), ("GET", "/launcher/local/memory"),
               ("POST", "/launcher/local/memory/save"), ("POST", "/launcher/local/memory/recall"),
-              ("POST", "/launcher/local/memory/forget"), ("POST", "/launcher/local/memory/delete")]
+              ("POST", "/launcher/local/memory/forget"), ("POST", "/launcher/local/memory/delete"),
+              # M5 review page: local edge only (M5-D10)
+              ("GET", "/launcher/review/count"), ("GET", "/launcher/review/proposals"),
+              ("POST", "/launcher/review/proposals/p1/approve"), ("POST", "/launcher/review/proposals/p1/edit"),
+              ("POST", "/launcher/review/proposals/p1/reject")]
 HOSTED_ONLY = [("POST", "/launcher/launch"), ("POST", "/launcher/byok/link")]
 NEITHER = [("POST", "/launcher/introspect"), ("POST", "/v1/search"), ("POST", "/v1/brain_ask"),
            ("GET", "/api/auth/me"), ("GET", "/launcher/local/policy/../../v1/search")]
@@ -198,13 +202,13 @@ def test_every_launcher_route_is_on_the_right_edge():
     the local edge, both, or (introspect) neither, by what it is for."""
     import re
     routes = re.findall(r'@router\.(get|post|put|delete|patch)\("([^"]+)"', ROUTES_PY.read_text(encoding="utf-8"))
-    assert len(routes) >= 19
+    assert len(routes) >= 24
     for method, path in routes:
         m, p = method.upper(), "/launcher" + re.sub(r"\{[^}]+\}", "x", path)
         hosted, local = _allowed(HOSTED_EDGE, m, p), _allowed(LOCAL_EDGE, m, p)
         if p == "/launcher/introspect":
             want = (False, False)
-        elif p.startswith("/launcher/local/"):
+        elif p.startswith(("/launcher/local/", "/launcher/review/")):
             want = (False, True)
         elif p in ("/launcher/launch", "/launcher/byok/link"):
             want = (True, False)
