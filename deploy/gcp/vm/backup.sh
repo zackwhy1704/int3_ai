@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # Daily backup (int3-backup.timer) to gs://$INT3_BUCKET/<date>/: all Postgres databases and roles,
 # a counts manifest for restore-test.sh, and a tar of each user's Hermes volume. The bucket deletes
 # objects after INT3_BACKUP_DAYS. The keyvault key and DB passwords are in Secret Manager, not here.

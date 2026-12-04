@@ -1,6 +1,6 @@
 [package]
 name = "int3-launcher"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "int3 launcher: sign in, pick up your brains, launch stock Hermes Desktop"
 
@@ -18,6 +18,8 @@ keyring = { version = "3", features = ["windows-native"] }
 url = "2"
 # Local mode: read Hermes's config.yaml back to report it (never to write it; Hermes's CLI writes).
 serde_yaml = "0.9"
+tauri-plugin-updater = "2"
+semver = "1"
 
 [profile.release]
 strip = true

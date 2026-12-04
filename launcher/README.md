@@ -48,8 +48,25 @@ install the official Hermes Desktop (Windows 11 22H2+), paste your invite link, 
 cd launcher
 npm ci                                  # @tauri-apps/cli 2.12.1 (exact)
 npm test                                # cargo test: registry merge/refusals, invite parsing, version policy, OS build parse
-./node_modules/.bin/tauri build         # -> src-tauri/target/release/bundle/nsis/int3_<version>_x64-setup.exe
+./node_modules/.bin/tauri build         # unsigned for the updater: fails at the updater-signing step; use release.ps1
 ```
+
+**Self-update** (`src-tauri/src/update.rs`, Tauri updater plugin). The launcher checks the `latest.json` asset
+of this repo's newest GitHub release (`tauri.conf.json` `plugins.updater.endpoints`) on start and before each
+launch, and installs a strictly newer version with one click (NSIS, passive). Every installer must carry a
+signature made with int3's updater key; the public key is built in (`plugins.updater.pubkey`), so a bad or
+missing signature is refused and the running version keeps working. `releases/latest/download/...` only
+resolves the newest release that is **not** a pre-release, so launcher releases from 0.2.1 on are published
+as full releases. Launchers before 0.2.1 have no updater: their users reinstall once.
+
+**Release build:** `powershell -File launcher\release.ps1 -OutDir <folder> -Notes "<text>"` builds the signed
+installer and writes `int3_<version>_x64-setup.exe`, `SHA256SUMS` and `latest.json` into `<folder>`. The
+private key and its DPAPI-protected password are read from `%USERPROFILE%\.int3-release` on the release PC
+(never in the repo, never printed). Losing that key means existing launchers can't update: they reinstall
+once from a build made with a new key.
+
+Test hook: `CB_LAUNCHER_UPDATE_URL=https://127.0.0.1:<port>/latest.json` points the updater at a local
+manifest (https on this PC only; the signature check is unchanged).
 
 Contract test against Hermes's own registry normalizer (needs a hermes-agent checkout at the
 backend's pinned tag with `npm ci` done, and Node ≥ 26 for v0.22.6):

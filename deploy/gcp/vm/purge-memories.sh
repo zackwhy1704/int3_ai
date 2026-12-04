@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # Daily memory retention (int3-purge-memories.timer): delete the assistant memories of every tenant
 # cancelled more than MEMORY_RETENTION_DAYS (default 30) ago, audited in memory_audit with counts only
 # (backend/app/launcher/memory.py::purge_cancelled). Prints counts, never content. Backups still hold a

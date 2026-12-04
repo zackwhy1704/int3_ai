@@ -8,6 +8,11 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <!-- Shown on every screen when a newer int3 is published (checked on start and before each launch). -->
+  <div id="update-box" class="update-box" role="status" hidden>
+    <span id="update-text"></span>
+    <button type="button" id="update-int3" class="primary small">Update int3</button>
+  </div>
   <!-- Prerequisite: Hermes Desktop. Shown before sign-in while hermes::detect() finds nothing; the page
        re-checks every 3 s and moves on by itself once Hermes is installed. -->
   <main id="view-gethermes" class="view center" hidden>

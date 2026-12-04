@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # VM startup script (GCE runs it as root on EVERY boot; it is idempotent). Installs Docker once,
 # clones the public repo once and checks out exactly the int3-sha metadata commit (never
 # auto-updates: deploy/gcp/vm/update.sh does that on request), installs the systemd units, and

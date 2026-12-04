@@ -93,3 +93,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px; max-width: 380px; }
 dialog::backdrop { background: rgba(0, 0, 0, .4); }
 #memories li > span:first-child { flex: 1; overflow-wrap: anywhere; }
+
+/* Launcher self-update banner: above every screen. */
+.update-box { position: fixed; top: 0; left: 0; right: 0; z-index: 10; display: flex; gap: 12px; align-items: center;
+  justify-content: center; padding: 8px 16px; background: var(--tile); color: var(--text); border-bottom: 1px solid var(--line);
+  font-size: 13px; }
+.update-box[hidden] { display: none; }

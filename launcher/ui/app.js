@@ -81,6 +81,7 @@ window.__TAURI__.event.listen('int3-posture-refused', ev => {
   msg.hidden = false
   msg.className = 'notice error'
   msg.textContent = `The company brain has stopped: ${String(ev.payload || 'Hermes\'s setup changed')}. Fix it, or click Launch Hermes to set Hermes up again.`
+  offerUpdate(msg)
 })
 window.__TAURI__.event.listen('int3-posture-ok', () => {
   const msg = $('brain-msg')
@@ -135,6 +136,41 @@ async function installHermes(button) {
   } finally {
     button.disabled = false
   }
+}
+
+// Launcher self-update (src-tauri/src/update.rs). Checked on start and before each launch; one click installs.
+let updateCheck = null
+function checkUpdate() {
+  updateCheck = invoke('check_update').then(r => {
+    if (r.available) {
+      $('update-text').textContent = `int3 ${r.version} is available (you have ${r.current}).`
+      $('update-box').hidden = false
+    }
+    return r
+  }).catch(() => ({ available: false }))
+  return updateCheck
+}
+
+async function updateInt3(button) {
+  const box = $('update-box')
+  const line = $('update-text')
+  box.hidden = false
+  button.disabled = true
+  line.textContent = 'Updating int3… It closes and opens again by itself when the update is installed.'
+  const r = await invoke('install_update').catch(e => ({ installed: false, error: message(e) }))
+  button.disabled = false
+  if (r.installed) return // on Windows int3 has already closed for the installer
+  line.textContent = r.latest ? 'You already have the latest int3.' : (r.error || 'int3 couldn\'t update. This version keeps working.')
+}
+
+// The server says "Update int3" when this launcher is too old for a check: offer the same one-click action.
+function offerUpdate(el) {
+  if (!/Update int3/.test(el.textContent) || el.querySelector('button')) return
+  const b = text(document.createElement('button'), 'Update int3')
+  b.type = 'button'
+  b.className = 'primary small'
+  b.onclick = () => updateInt3(b)
+  el.append(' ', b)
 }
 
 function text(el, value) {
@@ -206,6 +242,8 @@ async function launch(restart) {
   msg.textContent = 'Starting Hermes…'
   $('brain-msg').hidden = true // a new launch sets Hermes up again; the old check result no longer applies
   $('launch').disabled = true
+  // Before each launch: is a newer int3 out? Shown, never blocking (at most 5 s).
+  await Promise.race([checkUpdate(), new Promise(r => setTimeout(r, 5000))])
   try {
     const r = await call(launchMode === 'local' ? 'launch_local' : 'launch', { restart })
     if (r.needs_restart) {
@@ -224,6 +262,7 @@ async function launch(restart) {
   } catch (e) {
     msg.className = 'notice error'
     msg.textContent = message(e)
+    offerUpdate(msg)
   } finally {
     $('launch').disabled = false
   }
@@ -240,6 +279,7 @@ async function loadAccount() {
     row(meDl, 'Email', a.me.user.email)
     row(meDl, 'Company', a.me.tenant.name)
     row(meDl, 'Role', a.me.user.is_admin ? 'Admin' : 'Member')
+    row(health, 'int3 version', await invoke('app_version').catch(() => '?'))
     row(health, 'Server', a.server)
     row(health, 'Server status', 'Reachable')
     row(health, 'Backend Hermes', a.backend_release)
@@ -321,6 +361,8 @@ async function signOut() {
 
 window.addEventListener('DOMContentLoaded', async () => {
   for (const b of document.querySelectorAll('.nav')) b.onclick = () => tab(b.dataset.tab)
+  $('update-int3').onclick = () => updateInt3($('update-int3'))
+  checkUpdate() // on start, without waiting
   const signIn = async () => {
     const err = $('signin-error')
     err.hidden = true

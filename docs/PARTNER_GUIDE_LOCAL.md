@@ -21,10 +21,21 @@ Evaluation to On), there is no way past it. Tell us.
 
 ## Install int3
 
-1. Go to the [int3 download page](https://github.com/zackwhy1704/int3_ai/releases/tag/launcher-v0.2.0).
-2. Under **Assets**, click `int3_0.2.0_x64-setup.exe`.
+1. Go to the [int3 download page](https://github.com/zackwhy1704/int3_ai/releases/tag/launcher-v0.2.1).
+2. Under **Assets**, click `int3_0.2.1_x64-setup.exe`.
 3. Open it (see the Smart App Control step above). It installs for your Windows account only and shouldn't
    ask for an administrator password.
+
+**Already have int3 0.2.0?** Install 0.2.1 once by hand as above, over the top: your sign-in and settings
+stay. 0.2.0 can't update itself; from 0.2.1 on, int3 does.
+
+### Updates
+
+int3 checks for a newer version when it starts and each time you click **Launch Hermes**. If there is one, a
+bar at the top says so: click **Update int3**. int3 closes, a small installer window runs, and int3 opens
+again on the new version. If int3 ever says a check needs a newer int3, the same **Update int3** button
+appears next to that message. If an update can't be installed, int3 says so and the version you have
+keeps working.
 
 ## Getting Hermes (int3 does this with you)
 

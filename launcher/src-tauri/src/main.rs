@@ -11,6 +11,7 @@ mod hermes;
 mod install;
 mod local;
 mod registry;
+mod update;
 
 use api::{ApiError, Session};
 use reqwest::Method;
@@ -395,6 +396,66 @@ async fn tokio_sleep(secs: u64) {
     let _ = tauri::async_runtime::spawn_blocking(move || rx.recv()).await;
 }
 
+/// The updater (update.rs): the configured endpoint, or the local test one; only strictly newer versions.
+fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let mut b = app.updater_builder().version_comparator(|current, release| update::is_newer(&current, &release.version));
+    if let Some(u) = update::test_endpoint(std::env::var("CB_LAUNCHER_UPDATE_URL").ok().as_deref()) {
+        b = b.endpoints(vec![u]).map_err(|e| e.to_string())?;
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Is a newer int3 published? Never an error for the page: a failed check just says so.
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Value {
+    let current = app.package_info().version.to_string();
+    let checked = match updater(&app) {
+        Ok(up) => up.check().await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    match checked {
+        Ok(Some(u)) => json!({"available": true, "version": u.version, "current": current}),
+        Ok(None) => json!({"available": false, "current": current}),
+        Err(e) => json!({"available": false, "current": current, "error": e}),
+    }
+}
+
+/// "Update int3": check again, download, verify the signature against the built-in key, and run the
+/// installer (passive). On Windows the launcher exits there and the installer starts the new version. Any
+/// failure is returned and this version keeps running (update::install_flow).
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Value {
+    use std::sync::{Arc, Mutex};
+    let up = match updater(&app) {
+        Ok(u) => u,
+        Err(e) => return update::install_flow(async { Err(e) }, || async { Ok(()) }).await,
+    };
+    let slot: Arc<Mutex<Option<tauri_plugin_updater::Update>>> = Arc::new(Mutex::new(None));
+    let found = slot.clone();
+    let check = async move {
+        match up.check().await {
+            Ok(Some(u)) => {
+                let v = u.version.clone();
+                *found.lock().map_err(|e| e.to_string())? = Some(u);
+                Ok(Some(v))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    update::install_flow(check, || async move {
+        let u = slot.lock().map_err(|e| e.to_string())?.take().ok_or("the update went away")?;
+        u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())
+    })
+    .await
+}
+
 /// Open Hermes's own Providers settings, so the model key or sign-in never passes through int3.
 #[tauri::command]
 fn open_providers() -> Result<(), Value> {
@@ -423,8 +484,9 @@ async fn sign_out(session: State<'_, Session>) -> Result<Value, Value> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Session::new(load_server()))
-        .invoke_handler(tauri::generate_handler![status, sign_in, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out])
+        .invoke_handler(tauri::generate_handler![status, sign_in, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out, app_version, check_update, install_update])
         .run(tauri::generate_context!())
         .expect("error while running the int3 launcher");
 }

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # int3-stack.service: bring the shared stack up on the VM. Safe on every boot. Does not touch
 # Caddy: certificates are requested only by enable-tls.sh, after the owner confirms DNS.
 set -euo pipefail

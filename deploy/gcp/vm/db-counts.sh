@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # db-counts.sh <db-container> <user> <password>: stable row counts of the tables that matter, one
 # per line, numbers and names only. Backup writes them; a restore must reproduce them exactly.
 set -euo pipefail

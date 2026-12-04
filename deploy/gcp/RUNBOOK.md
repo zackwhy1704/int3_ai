@@ -143,12 +143,27 @@ Undo, if it is not wanted after all: `python -m app.launcher.admin cancel-tenant
 
 ## Installer
 
-Published as GitHub pre-releases (the repo is public), unsigned (Smart App Control must be Off or
+Published as GitHub releases (the repo is public), not code-signed (Smart App Control must be Off or
 Evaluation, `docs/CODE_SIGNING.md`), with a `SHA256SUMS` asset and the SHA-256 in the release notes. Build:
 `launcher/README.md`.
 
+**Self-update (from 0.2.1):**
+- Each release also carries `latest.json`. The launcher fetches it from `releases/latest/download/latest.json`.
+- That path only resolves the newest release that is **not** a pre-release. So launcher releases from
+  `launcher-v0.2.1` on are full releases, marked latest; 0.2.0 and earlier stay pre-releases.
+- The installer named in `latest.json` must be signed with the updater key (`launcher/release.ps1` does it).
+  The launcher refuses anything else.
+- **The key:** the updater private key and its DPAPI-protected password are kept only on the release PC, in
+  `%USERPROFILE%\.int3-release\` (`updater.key`, `updater.key.password.dpapi`; folder readable by that Windows
+  user only). The public key is in `launcher/src-tauri/tauri.conf.json`.
+- **If the key is lost**, released launchers can't verify new updates: make a new key, release, and every user
+  reinstalls once.
+- **A hosted-only launcher release** would also become "latest" and reach local-mode users. Release only
+  builds that work for both.
+
 | Tag | Asset | For |
 |---|---|---|
+| `launcher-v0.2.1` | `int3_0.2.1_x64-setup.exe`, `latest.json` | local mode: self-update, one-click Hermes install, onboarding off. 0.2.0 users reinstall once (0.2.0 has no updater) |
 | `launcher-v0.2.0` | `int3_0.2.0_x64-setup.exe` | local mode (`docs/PARTNER_GUIDE_LOCAL.md`): Store Hermes (`Hermes Agent.exe`), Get Hermes, gateway stop on launch, local-mode compat verdicts |
 | `launcher-v0.1.1` | `int3_0.1.1_x64-setup.exe` | hosted pilot (`docs/PARTNER_GUIDE_HOSTED.md` still links it; v0.2.0 is not yet tested against a hosted backend through the launcher) |
 

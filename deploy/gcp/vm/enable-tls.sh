@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # Request certificates. Run ONLY after the owner has confirmed nslookup: the flag says so, and this
 # independently checks public DNS and refuses if the wildcard does not point at this VM.
 #

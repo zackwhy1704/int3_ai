@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # Prove the newest backup restores: load it into a THROWAWAY Postgres (no network, never the live
 # database) and require its counts to equal the manifest written at backup time. Exit 1 on any
 # difference. Weekly via int3-restore-test.timer.

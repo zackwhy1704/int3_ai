@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # Hourly (int3-backup-metrics.timer): publish how long ago the last GOOD backup and restore test were,
 # as Cloud Monitoring gauges. The alert fires on age, so every failure mode is covered the same way:
 # a failing script, a timer that never ran, a full disk. (A stopped VM publishes nothing; the uptime
