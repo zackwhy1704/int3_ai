@@ -4,6 +4,7 @@ case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "re
 #   bash deploy/gcp/ops.sh status | stop | start | ssh | ip
 #   bash deploy/gcp/ops.sh uptime <launcher-hostname>   # uptime check + email alert (once, after TLS)
 #   bash deploy/gcp/ops.sh backup-alert                 # alert when backups or restore tests go stale
+#   bash deploy/gcp/ops.sh ingest-alert                 # alert when the ingestion timers stop succeeding
 #
 # A stopped VM bills no compute; the disk and static IP keep billing. Everything returns on start:
 # the stack via int3-stack.service, the per-user containers via their restart policy.
@@ -31,6 +32,12 @@ alert_channel() {
   email="${INT3_ALERT_EMAIL:-$("${G[@]}" config get-value account 2>/dev/null)}"
   mon POST notificationChannels "{\"type\":\"email\",\"displayName\":\"int3 alerts\",\"labels\":{\"email_address\":\"$email\"}}" | field_name 'int3 alerts'
 }
+gauge() {  # <metric> <unit> <description>: declare a custom gauge (idempotent); a policy cannot name one that does not exist
+  mon POST metricDescriptors "{\"type\":\"custom.googleapis.com/int3/$1\",\"metricKind\":\"GAUGE\",\"valueType\":\"INT64\",\"unit\":\"$2\",\"description\":\"int3: $3\"}" >/dev/null
+}
+cond() {  # <title> <metric> <threshold> [alignment s]: fires when the gauge's max over the window is above the threshold
+  printf '{"displayName":"%s","conditionThreshold":{"filter":"metric.type=\\"custom.googleapis.com/int3/%s\\" AND resource.type=\\"global\\"","aggregations":[{"alignmentPeriod":"%ss","perSeriesAligner":"ALIGN_MAX"}],"comparison":"COMPARISON_GT","thresholdValue":%s,"duration":"0s","trigger":{"count":1}}}' "$1" "$2" "${4:-3600}" "$3"
+}
 ensure_policy() {  # <displayName> <json>
   [ -n "$(mon GET alertPolicies | field_name "$1")" ] || mon POST alertPolicies "$2" >/dev/null
 }
@@ -53,16 +60,22 @@ case "${1:-}" in
   backup-alert)
     channel="$(alert_channel)"
     # A policy cannot name a metric that does not exist yet, so declare both gauges first (idempotent).
-    for m in backup_age_hours restore_test_age_hours; do
-      mon POST metricDescriptors "{\"type\":\"custom.googleapis.com/int3/$m\",\"metricKind\":\"GAUGE\",\"valueType\":\"INT64\",\"unit\":\"h\",\"description\":\"int3: hours since the last good run\"}" >/dev/null
-    done
-    cond() {  # <title> <metric> <hours>
-      printf '{"displayName":"%s","conditionThreshold":{"filter":"metric.type=\\"custom.googleapis.com/int3/%s\\" AND resource.type=\\"global\\"","aggregations":[{"alignmentPeriod":"3600s","perSeriesAligner":"ALIGN_MAX"}],"comparison":"COMPARISON_GT","thresholdValue":%s,"duration":"0s","trigger":{"count":1}}}' "$1" "$2" "$3"
-    }
+    for m in backup_age_hours restore_test_age_hours; do gauge "$m" h "hours since the last good run"; done
     ensure_policy 'int3 backups stale' "$(printf '{"displayName":"int3 backups stale","combiner":"OR","notificationChannels":["%s"],"conditions":[%s,%s]}' "$channel" \
       "$(cond 'last good backup older than 26h' backup_age_hours 26)" \
       "$(cond 'last good restore test older than 8 days' restore_test_age_hours 192)")"
     echo "alert policy 'int3 backups stale' is set"
     ;;
-  *) sed -n 2,7p "$0"; exit 2 ;;
+  ingest-alert)
+    channel="$(alert_channel)"
+    gauge ingest_worker_age_minutes min "minutes since the last good ingestion worker run"
+    gauge ingest_expire_age_hours h "hours since the last good ingestion retention run"
+    gauge ingest_given_up_24h 1 "forwarded messages given up in the last 24 h"
+    ensure_policy 'int3 ingestion stale' "$(printf '{"displayName":"int3 ingestion stale","combiner":"OR","notificationChannels":["%s"],"conditions":[%s,%s,%s]}' "$channel" \
+      "$(cond 'ingestion worker: no good run in 1 h' ingest_worker_age_minutes 60 600)" \
+      "$(cond 'ingestion retention: no good run in 26 h' ingest_expire_age_hours 26)" \
+      "$(cond 'ingestion: a forwarded message was given up' ingest_given_up_24h 0 600)")"
+    echo "alert policy 'int3 ingestion stale' is set"
+    ;;
+  *) sed -n 2,8p "$0"; exit 2 ;;
 esac

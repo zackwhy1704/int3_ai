@@ -1,5 +1,5 @@
 [Unit]
-Description=int3 publish backup and restore-test ages to Cloud Monitoring
+Description=int3 publish backup, restore-test and ingestion health to Cloud Monitoring
 After=network-online.target
 
 [Service]

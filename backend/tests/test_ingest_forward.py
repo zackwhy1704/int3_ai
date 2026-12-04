@@ -208,11 +208,12 @@ def test_a_db_error_keeps_the_message_and_the_next_run_handles_it(source, model,
 
 
 def test_a_message_that_keeps_failing_is_given_up_after_the_limit_and_audited(source, tmp_path, monkeypatch,
-                                                                                no_failures):
+                                                                                no_failures, capsys):
     monkeypatch.setattr(config, "INGEST_MAX_ATTEMPTS", 5)
     box = mailbox.DirectoryMailbox(tmp_path)
     (tmp_path / "new" / "1.eml").write_bytes(mail(source, n=22))
     monkeypatch.setattr(forward, "ingest_conn", _ForcedDbError(times=99))
+    before = worker.given_up(24)
     for attempt in range(1, 5):
         assert worker.run_once(box) == {"mail_retry_later": 1}, attempt
         assert (tmp_path / "new" / "1.eml").exists()
@@ -222,6 +223,11 @@ def test_a_message_that_keeps_failing_is_given_up_after_the_limit_and_audited(so
     with control_conn() as c:
         row = c.execute("SELECT detail FROM ingest_audit WHERE action = 'error' ORDER BY id DESC LIMIT 1").fetchone()
     assert row["detail"] == "gave up after 5 attempts: OperationalError"
+    # monitoring reads this count (publish-backup-metrics.sh: worker --given-up-hours 24, a bare number)
+    assert worker.given_up(24) == before + 1
+    capsys.readouterr()
+    worker.main(["--given-up-hours", "24"])
+    assert capsys.readouterr().out == f"{before + 1}\n"
 
 
 def test_with_no_mailbox_configured_the_worker_still_proposes_from_pending_items(source, model):

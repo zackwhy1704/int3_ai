@@ -1,9 +1,9 @@
 [Unit]
-Description=int3 hourly backup-age metrics
+Description=int3 backup, restore-test and ingestion health metrics, every 10 minutes
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=1h
+OnUnitActiveSec=10min
 
 [Install]
 WantedBy=timers.target

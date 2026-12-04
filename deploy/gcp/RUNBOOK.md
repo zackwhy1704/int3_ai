@@ -296,8 +296,14 @@ its counts must equal the manifest. Run by hand: `sudo systemctl start int3-rest
 -u int3-restore-test`.
 
 **Alert** (needs `roles/monitoring.metricWriter` on the VM's service account, granted by `infra.sh`):
-`int3-backup-metrics.timer` publishes the age of the last good backup and restore test hourly;
-`bash deploy/gcp/ops.sh backup-alert` sets the policy (backup older than 26 h, restore test older than 8 days).
+`int3-backup-metrics.timer` runs every 10 minutes. It publishes:
+- the age of the last good backup and restore test;
+- the age of the last good ingestion worker run (minutes) and retention run (hours), from their `.ok` files;
+- how many forwarded messages the worker gave up on in the last 24 h (`worker --given-up-hours 24`).
+
+`bash deploy/gcp/ops.sh backup-alert` sets the backup policy: backup older than 26 h, or restore test older
+than 8 days. `bash deploy/gcp/ops.sh ingest-alert` sets the ingestion policy: no good worker run in 1 h, no
+good retention run in 26 h, or any given-up message. Both email the 'int3 alerts' channel.
 
 **Real restore:** stop the stack, remove the `int3_pgdata` volume, start only the database through lib.sh
 (it loads the secrets and the public URLs that `stack-up.sh` recorded in `/var/lib/int3/local-urls.env`):

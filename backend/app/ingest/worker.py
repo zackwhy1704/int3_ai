@@ -3,6 +3,7 @@ then propose from every pending item of every active source.
 
     python -m app.ingest.worker --once                 # one pass, then exit (a timer runs it)
     INGEST_MAILBOX=dir:/path python -m app.ingest.worker --once
+    python -m app.ingest.worker --given-up-hours 24    # prints one number (monitoring: publish-backup-metrics.sh)
 
 Runs with the brain's runtime environment (app_control + the tenants' ingest roles), never as an operator.
 Prints counts only.
@@ -37,6 +38,15 @@ def _failed(uid: str, error: str) -> int:
 def _clear(uid: str) -> None:
     with control_conn() as c:
         c.execute("DELETE FROM ingest_mail_failures WHERE uid_hash = %s", (_uid_hash(uid),))
+
+
+def given_up(hours: int) -> int:
+    """How many forwarded messages were given up after INGEST_MAX_ATTEMPTS in the last `hours` hours."""
+    with control_conn() as c:
+        return c.execute(
+            "SELECT coalesce(sum(count), 0) AS n FROM ingest_audit WHERE action = 'error'"
+            " AND detail LIKE 'gave up after %%' AND at > now() - make_interval(hours => %s)",
+            (hours,)).fetchone()["n"]
 
 
 def run_once(box: mailbox.Mailbox | None) -> dict:
@@ -80,7 +90,11 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m app.ingest.worker")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--interval", type=int, default=600)
+    ap.add_argument("--given-up-hours", type=int, default=None, help="print the given-up count and exit")
     a = ap.parse_args(argv)
+    if a.given_up_hours is not None:
+        print(given_up(a.given_up_hours))
+        return
     box = mailbox.from_config(config.INGEST_MAILBOX) if config.INGEST_MAILBOX else None  # none yet: items only
     while True:
         print(run_once(box), flush=True)
