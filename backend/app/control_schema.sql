@@ -445,3 +445,7 @@ BEGIN
     RETURN n;
 END $$;
 REVOKE EXECUTE ON FUNCTION expire_ingest_audit(int) FROM PUBLIC;
+
+-- v10 (M6, docs/M6_SIGNIN_DESIGN.md): how each device signed in (tokens.open_device_session).
+ALTER TABLE launcher_devices ADD COLUMN IF NOT EXISTS method text NOT NULL DEFAULT 'invite'
+    CHECK (method IN ('invite', 'email_code', 'microsoft'));

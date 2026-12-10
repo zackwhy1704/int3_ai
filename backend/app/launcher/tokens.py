@@ -100,12 +100,25 @@ def redeem_invite(control, code: str, label: str, platform: str) -> dict | None:
     ).fetchone()
     if row is None:
         return None
+    return open_device_session(control, row["tenant_id"], row["user_id"], label, platform, "invite")
+
+
+SIGNIN_METHODS = ("invite", "email_code", "microsoft")
+
+
+def open_device_session(control, tenant_id: str, user_id: str, label: str, platform: str,
+                        method: str) -> dict:
+    """The one place a device session starts, whichever way the person proved who they are (an invite,
+    an emailed code, later Microsoft): a launcher_devices row recording the method, then the access +
+    refresh pair. The caller has already verified the identity, the tenant and the method."""
+    if method not in SIGNIN_METHODS:
+        raise ValueError(f"unknown sign-in method {method!r}")
     device = control.execute(
-        "INSERT INTO launcher_devices (tenant_id, user_id, label, platform)"
-        " VALUES (%s, %s, %s, %s) RETURNING id",
-        (row["tenant_id"], row["user_id"], label, platform),
+        "INSERT INTO launcher_devices (tenant_id, user_id, label, platform, method)"
+        " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (tenant_id, user_id, label, platform, method),
     ).fetchone()
-    log.info("launcher device opened: tenant=%s device=%s", row["tenant_id"], device["id"])
+    log.info("launcher device opened: tenant=%s device=%s method=%s", tenant_id, device["id"], method)
     return _issue_pair(control, device["id"])
 
 

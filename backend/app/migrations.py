@@ -29,7 +29,8 @@ TENANT_VERSION = 8
 # v7: M5 ingestion: ingest_sources and ingest_audit.
 # v8: ingest_mail_failures (retry a forward whose handling raised, up to INGEST_MAX_ATTEMPTS).
 # v9: expire_ingest_audit(days), the audit retention the runtime role may EXECUTE (no DELETE grant).
-CONTROL_VERSION = 9
+# v10: M6 sign-in: launcher_devices.method (+ signin tables, tenants.signin_methods, below).
+CONTROL_VERSION = 10
 
 
 def ensure_table(conn) -> None:

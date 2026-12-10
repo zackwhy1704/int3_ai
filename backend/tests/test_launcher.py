@@ -79,6 +79,16 @@ def test_invite_is_single_use(client):
     assert client.post("/launcher/auth/invite", json=body).status_code == 401
 
 
+def test_an_invite_opens_its_device_through_the_shared_session_function(client):
+    """M6: redeem_invite ends in open_device_session(..., "invite"); the device records the method."""
+    session = _sign_in(client, "priya")
+    with admin_conn(config.CONTROL_DB) as c:
+        assert c.execute("SELECT method FROM launcher_devices WHERE id = %s",
+                         (session["device_id"],)).fetchone()["method"] == "invite"
+        with pytest.raises(ValueError):
+            tokens.open_device_session(c, "brindlewood", "priya", "laptop", "windows", "carrier-pigeon")
+
+
 def test_expired_and_unknown_invites_are_refused(client):
     expired = _invite("priya", ttl_hours=0)
     for code in (expired, "cb_inv_not-a-real-code", ""):
