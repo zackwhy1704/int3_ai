@@ -173,3 +173,51 @@ def test_control_v6_adds_the_package_version_and_the_validated_flag(capsys):
     finally:
         tenants_admin.migrate()
         capsys.readouterr()
+
+
+def test_control_v10_leaves_existing_tenants_invite_only(capsys):
+    """M6 audit of 3314c59: a v9 control DB (no tenants.signin_methods) migrated to v10 keeps every existing
+    tenant on invites only; a tenant created afterwards is invite only too; email codes are an explicit
+    `set-signin-methods` per tenant. A DB built while the default was briefly {invite,email_code} gets the
+    corrected default from the next schema run, without any row being changed."""
+    from app.launcher import signin
+
+    with admin_conn(config.CONTROL_DB) as c:
+        before = {r["id"]: r["signin_methods"] for r in c.execute("SELECT id, signin_methods FROM tenants")}
+    try:
+        with admin_conn(config.CONTROL_DB) as c:
+            c.execute("ALTER TABLE tenants DROP COLUMN signin_methods")
+            c.execute("DELETE FROM schema_migrations WHERE version > 9")
+            for v in range(1, 10):
+                migrations.record(c, v)
+        tenants_admin.migrate()
+        assert f"migrated control: v9 -> v{migrations.CONTROL_VERSION}" in capsys.readouterr().out
+        with admin_conn(config.CONTROL_DB) as c:
+            after = {r["id"]: r["signin_methods"] for r in c.execute("SELECT id, signin_methods FROM tenants")}
+            assert set(after) == set(before) and set(map(tuple, after.values())) == {("invite",)}
+            email = c.execute("SELECT email FROM identities WHERE tenant_id = %s AND user_id = 'ada'",
+                              (TENANT,)).fetchone()["email"]
+            assert signin._target(c, email) is None  # no code would be sent to an existing tenant's user
+            with c.transaction():  # a tenant created after the upgrade
+                c.execute("INSERT INTO tenants (id, name) VALUES ('v10_new_tenant', 'New')")
+                assert c.execute("SELECT signin_methods FROM tenants WHERE id = 'v10_new_tenant'"
+                                 ).fetchone()["signin_methods"] == ["invite"]
+                c.execute("DELETE FROM tenants WHERE id = 'v10_new_tenant'")
+
+        _run(capsys, "set-signin-methods", "--tenant", TENANT, "invite,email_code")
+        with admin_conn(config.CONTROL_DB) as c:
+            assert signin._target(c, email) is not None  # on only by the explicit command
+            # a DB built with the brief {invite,email_code} default: the schema re-run corrects the default
+            c.execute("ALTER TABLE tenants ALTER COLUMN signin_methods SET DEFAULT '{invite,email_code}'")
+            c.execute((tenants_admin.APP_DIR / "control_schema.sql").read_text())
+            default = c.execute("SELECT column_default AS d FROM information_schema.columns WHERE"
+                                " table_name = 'tenants' AND column_name = 'signin_methods'").fetchone()["d"]
+            assert default.startswith("'{invite}'"), default
+            assert c.execute("SELECT signin_methods FROM tenants WHERE id = %s",
+                             (TENANT,)).fetchone()["signin_methods"] == ["invite", "email_code"]
+    finally:
+        tenants_admin.migrate()
+        capsys.readouterr()
+        with admin_conn(config.CONTROL_DB) as c:
+            for tid, methods in before.items():
+                c.execute("UPDATE tenants SET signin_methods = %s WHERE id = %s", (methods, tid))

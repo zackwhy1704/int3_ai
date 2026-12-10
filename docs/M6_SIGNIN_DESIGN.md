@@ -253,7 +253,9 @@ it through the self-updater. The hosted pilot's 0.1.1 is unaffected.
 ## 5. Migration
 
 - **Phase 1 (ship B):**
-  - new column `tenants.signin_methods text[]`, defaulting to `{invite, email_code}` for every tenant;
+  - new column `tenants.signin_methods text[]`, defaulting to `{invite}` (audit of 3314c59): every tenant,
+    existing or new, stays invite-only until an operator runs
+    `admin set-signin-methods --tenant T invite,email_code` for it;
   - invites keep working exactly as today;
   - devices already signed in are untouched (sign-in method only matters at sign-in);
   - the launcher shows the email screen first, with invites one click away.
@@ -373,7 +375,7 @@ and conditional access), revocation and device list are all B's, unchanged.
 
 ```sql
 -- control v10
-ALTER TABLE tenants ADD COLUMN signin_methods text[] NOT NULL DEFAULT '{invite,email_code}';
+ALTER TABLE tenants ADD COLUMN signin_methods text[] NOT NULL DEFAULT '{invite}';  -- email_code per tenant
 ALTER TABLE launcher_devices ADD COLUMN method text NOT NULL DEFAULT 'invite';
 
 CREATE TABLE signin_challenges (
@@ -412,7 +414,7 @@ Challenges older than 24 h are deleted by the daily retention timer. The audit i
 | D5 | Hosted edge too? | **yes**: sign-in isn't mode-specific and the hosted pilot benefits later. Harmless for 0.1.1, which never calls it |
 | D6 | Device cap per user | 5 active devices; the oldest must be signed out first (the Account screen shows them) |
 | D7 | Switch user | unchanged: it revokes this device (no shared-PC "remembered users") |
-| D8 | Invites | default `{invite, email_code}`; turn invites off per tenant after its users have signed in once. **Drop the never-expiring invite** (`fc1eb0a`, not deployed) since M6 replaces it, or deploy it only as a stop-gap |
+| D8 | Invites | default `{invite}` (changed after the audit of 3314c59; email codes on per tenant with `set-signin-methods`); turn invites off per tenant after its users have signed in once. **Drop the never-expiring invite** (`fc1eb0a`, not deployed) since M6 replaces it, or deploy it only as a stop-gap |
 | D9 | Leavers' existing devices (data access already stops at once) | **both**: deactivation revokes all the user's devices in the same transaction, **and** refresh also requires `users.active`, so nothing keeps rotating (defence in depth) |
 | D10 | C: consent | per-customer admin consent for the pilot; start Microsoft publisher verification (needs an MPN ID) in parallel |
 | D11 | Sign-in audit retention | 1 year, like the ingestion audit |

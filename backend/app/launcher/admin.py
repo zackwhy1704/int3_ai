@@ -52,7 +52,9 @@ company's local Hermes may use (local_policy.CREDENTIAL_SOURCES). Both refuse to
 database is at the current version (`python -m app.tenants.admin migrate`).
 
 M6 sign-in (docs/M6_SIGNIN_DESIGN.md). `set-signin-methods` sets how the company's people may sign in to the
-launcher (invite, email_code; microsoft later). Taking `invite` away also expires the tenant's unused invites in
+launcher (invite, email_code; microsoft later). Every tenant starts invite only (the schema default, for
+tenants that existed before M6 too); email codes are on only after `set-signin-methods ... invite,email_code`.
+Taking `invite` away also expires the tenant's unused invites in
 the same transaction; signed-in devices stay signed in. `signin-unlock` lifts an email's sign-in lockout (3 dead
 codes in 24 h); it is audited. `add-user` (M6-D3) adds a person who can then sign in with their work email:
 the tenant user (active), their memberships (default: the company-wide brains) and the email identity. The

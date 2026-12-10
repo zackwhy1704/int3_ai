@@ -451,7 +451,11 @@ ALTER TABLE launcher_devices ADD COLUMN IF NOT EXISTS method text NOT NULL DEFAU
     CHECK (method IN ('invite', 'email_code', 'microsoft'));
 
 -- v10 (M6): which sign-in methods a tenant's users may use (an edge allows a route, the tenant decides).
-ALTER TABLE tenants ADD COLUMN IF NOT EXISTS signin_methods text[] NOT NULL DEFAULT '{invite,email_code}';
+-- Invite-only by default: a tenant that existed before M6, or one created later, gets email codes only through
+-- `set-signin-methods` (an operator decision per tenant). SET DEFAULT also corrects a DB built while the
+-- default was briefly {invite,email_code} (dev only; never deployed); it does not change any row.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS signin_methods text[] NOT NULL DEFAULT '{invite}';
+ALTER TABLE tenants ALTER COLUMN signin_methods SET DEFAULT '{invite}';
 
 -- v10 (M6): one row per `email/start`, for ANY typed email (an unknown one included: enumeration-safe).
 -- Never the email, the code or the client IP in plaintext: keyed HMACs (app/launcher/signin.py). tenant_id and

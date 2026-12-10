@@ -46,8 +46,8 @@ def email_of(user: str, tenant: str = "brindlewood") -> str:
 
 @pytest.fixture
 def outbox(client, monkeypatch):
-    """A clean slate: no challenges or audit, the fixture users' devices signed out, default methods; mail
-    recorded instead of sent."""
+    """A clean slate: no challenges or audit, the fixture users' devices signed out, email codes turned on for
+    the two fixture tenants (the default is invite only); mail recorded instead of sent."""
     with _control() as c:
         c.execute("DELETE FROM signin_challenges")
         c.execute("DELETE FROM signin_audit")
@@ -59,8 +59,8 @@ def outbox(client, monkeypatch):
     monkeypatch.setattr(mail, "mailer", lambda: box)
     monkeypatch.setattr(config, "SIGNIN_SEND_RETRY_SECONDS", (0, 0, 0))
     yield box
-    with _control() as c:
-        c.execute("UPDATE tenants SET signin_methods = '{invite,email_code}', cancelled_at = NULL"
+    with _control() as c:  # back to the schema default: invite only
+        c.execute("UPDATE tenants SET signin_methods = '{invite}', cancelled_at = NULL"
                   " WHERE id IN ('brindlewood', 'hollowmere')")
     with admin_tenant_conn("brindlewood", vector=False) as t:
         t.execute("UPDATE users SET active = true WHERE id IN ('ada', 'marcus', 'priya')")
