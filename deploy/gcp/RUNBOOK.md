@@ -160,6 +160,14 @@ Evaluation, `docs/CODE_SIGNING.md`), with a `SHA256SUMS` asset and the SHA-256 i
   reinstalls once.
 - **A hosted-only launcher release** would also become "latest" and reach local-mode users. Release only
   builds that work for both.
+- **Launcher 0.3.0 (M6 email sign-in): do not release it yet.** Release it only when BOTH are true:
+  - at least one tenant has `email_code` in `set-signin-methods`;
+  - mail is configured on the VM (the `MAIL_*` settings, "Signing in" below) and a code has been seen to
+    arrive.
+
+  Self-update would otherwise move every tester to 0.3.0. That puts the email screen first for people
+  whose tenant is invite-only, or whose codes can't be sent. The invite link still works, but it sits
+  behind **Have an invite link?**. Nothing in the release script checks this, so check by hand.
 
 | Tag | Asset | For |
 |---|---|---|
@@ -177,6 +185,7 @@ Evaluation, `docs/CODE_SIGNING.md`), with a `SHA256SUMS` asset and the SHA-256 i
 | Any compose command | Always through lib.sh, never a bare `docker compose`: `sudo bash -c '. /opt/int3/deploy/gcp/vm/lib.sh && load_secrets && compose ps'` (or `logs brain`, `restart brain`, …). It loads the secrets and the public URLs from `/var/lib/int3/local-urls.env` (written by `stack-up.sh` on every start; absent before the first start, so nothing can start with missing values). |
 | Caddy log | `sudo docker logs int3-caddy` (no access log, by design) |
 | Update | `sudo bash /opt/int3/deploy/gcp/vm/update.sh <commit-sha>` moves to that one reviewed commit (it must be on `INT3_REF`; a branch name, a typo or a commit from elsewhere is refused before anything changes) and restarts the shared stack. The VM never updates itself. A change to the gated image reaches a user only when that user is re-provisioned. |
+| Caddy after an update | `update.sh` does **not** re-render the Caddyfile. If the target commit changes `caddy/render_caddy.py`: first check the live file is byte-identical to what the running commit renders, then render with the target's renderer (`git show <sha>:deploy/gcp/caddy/render_caddy.py`) and validate it in the container. Install it **before** `update.sh` (M6-D12: new edges behind an old Caddyfile would accept a forged client-IP header). The Caddyfile is a single-file bind mount, so `caddy reload` only sees a file rewritten in place. A replaced file (`install`, `mv`) needs `docker restart int3-caddy`, a few seconds of downtime for every site. Done this way for 753f908 on 2026-12-10. |
 | Revoke a person | `sudo docker exec … python -m app.launcher.admin revoke-user --tenant T --user U`; their tokens stop within about 30 s |
 | Record a Hermes build | `app.launcher.admin record-build --platform windows --package-version V --release v0.22.6` |
 
@@ -322,6 +331,9 @@ decrypted**: never delete that secret. Hermes volumes: untar into `hermes-home-i
 Launchers from 0.3.0 sign in with a work email and a 6-digit code, and keep invites behind **Have an invite
 link?**. The design is in `docs/M6_SIGNIN_DESIGN.md`; the partner-facing steps are in
 `docs/PARTNER_GUIDE_LOCAL.md` "Signing in".
+
+**Launcher 0.3.0 is not released.** It waits for a tenant with `email_code` AND configured mail ("Installer"
+above).
 
 **Default: invites only.** Every tenant is `{invite}`, including the ones that existed before control v10.
 Email codes are on for a tenant only after an operator switches them on. Until a mail provider is
