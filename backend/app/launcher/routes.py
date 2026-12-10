@@ -158,7 +158,9 @@ def email_start(body: EmailStart, request: Request):
             challenge, code = signin.start(control, body.email, client_ip(request))
     except signin.RateLimited:
         return _RATE_LIMITED
-    signin.deliver(challenge, body.email, code)
+    if not signin.deliver(challenge, body.email, code):
+        with control_conn() as control:  # sending is backed up for everyone: same 200, counted for the alert
+            signin.audit(control, "rate_limited", detail="queue_full")
     return {"challenge": challenge, "expires_in": signin.expires_in(),
             "resend_after": config.SIGNIN_EMAIL_GAP_SECONDS}
 

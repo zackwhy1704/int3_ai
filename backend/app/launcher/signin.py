@@ -303,3 +303,32 @@ def unlock(control, email: str, by: str) -> bool:
 
 def expires_in() -> int:
     return int(timedelta(minutes=config.SIGNIN_CODE_MINUTES).total_seconds())
+
+
+# ── alarms (monitoring: deploy/gcp/vm/publish-backup-metrics.sh, ops.sh signin-alert) ──────────────────────
+
+
+def alarms(hours: int = 1) -> dict:
+    """Counts for the alert gauges over the last `hours` hours, from signin_audit (no email or code):
+    lockouts = emails locked (SIGNIN_LOCK_AFTER_DEAD dead codes), breaker = sends held back because the
+    global circuit breaker was open or the sender queue was full (codes are not going out)."""
+    with control_conn() as c:
+        row = c.execute(
+            "SELECT count(*) FILTER (WHERE event = 'locked') AS lockouts,"
+            " count(*) FILTER (WHERE event = 'rate_limited' AND detail IN ('breaker', 'queue_full')) AS breaker"
+            " FROM signin_audit WHERE at > now() - make_interval(hours => %s)", (hours,)).fetchone()
+    return {"lockouts": row["lockouts"], "breaker": row["breaker"]}
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m app.launcher.signin")
+    ap.add_argument("--alarms-hours", type=int, required=True,
+                    help="print '<lockouts> <breaker>' for the last N hours and exit (monitoring)")
+    a = ap.parse_args(argv)
+    n = alarms(a.alarms_hours)
+    print(n["lockouts"], n["breaker"])
+
+
+if __name__ == "__main__":
+    main()

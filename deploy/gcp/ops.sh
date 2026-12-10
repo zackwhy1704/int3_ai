@@ -5,6 +5,7 @@ case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "re
 #   bash deploy/gcp/ops.sh uptime <launcher-hostname>   # uptime check + email alert (once, after TLS)
 #   bash deploy/gcp/ops.sh backup-alert                 # alert when backups or restore tests go stale
 #   bash deploy/gcp/ops.sh ingest-alert                 # alert when the ingestion timers stop succeeding
+#   bash deploy/gcp/ops.sh signin-alert                 # alert on an M6 sign-in lockout or the mail circuit breaker
 #
 # A stopped VM bills no compute; the disk and static IP keep billing. Everything returns on start:
 # the stack via int3-stack.service, the per-user containers via their restart policy.
@@ -77,5 +78,17 @@ case "${1:-}" in
       "$(cond 'ingestion: a forwarded message was given up' ingest_given_up_24h 0 600)")"
     echo "alert policy 'int3 ingestion stale' is set"
     ;;
-  *) sed -n 2,8p "$0"; exit 2 ;;
+  signin-alert)
+    # Gauges published every 10 min by publish-backup-metrics.sh from the sign-in audit (the brain's logs stay
+    # on the VM, json-file, so a log-based metric would never see them). Any lockout or any held-back code
+    # in the last hour alerts; the gauge stays above 0 for that hour, then the incident closes on its own.
+    channel="$(alert_channel)"
+    gauge signin_lockouts_1h 1 "emails locked from sign-in in the last hour (repeated dead codes)"
+    gauge signin_breaker_1h 1 "sign-in codes held back in the last hour (circuit breaker open or send queue full)"
+    ensure_policy 'int3 sign-in alarm' "$(printf '{"displayName":"int3 sign-in alarm","combiner":"OR","notificationChannels":["%s"],"conditions":[%s,%s]}' "$channel" \
+      "$(cond 'sign-in: an email was locked (possible code guessing)' signin_lockouts_1h 0 600)" \
+      "$(cond 'sign-in: codes held back (circuit breaker or queue full)' signin_breaker_1h 0 600)")"
+    echo "alert policy 'int3 sign-in alarm' is set"
+    ;;
+  *) sed -n 2,9p "$0"; exit 2 ;;
 esac

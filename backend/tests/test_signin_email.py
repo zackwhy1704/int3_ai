@@ -305,6 +305,37 @@ def test_three_dead_codes_lock_new_sign_ins_silently_until_unlocked(client, outb
     assert verify(client, challenge, outbox.codes_to(email)[-1]).status_code == 200
 
 
+def test_alarm_counts_for_monitoring_lockouts_breaker_and_a_full_queue(client, outbox, monkeypatch, capsys):
+    """The numbers publish-backup-metrics.sh sends as the signin_lockouts_1h / signin_breaker_1h gauges
+    (ops.sh signin-alert): `python -m app.launcher.signin --alarms-hours 1` prints '<lockouts> <breaker>'."""
+    def printed():
+        signin.main(["--alarms-hours", "1"])
+        return capsys.readouterr().out.strip()
+
+    assert signin.alarms(1) == {"lockouts": 0, "breaker": 0} and printed() == "0 0"
+    for _ in range(3):
+        _kill_one(client, outbox, email_of("ada"))
+    assert signin.alarms(1) == {"lockouts": 1, "breaker": 0}
+
+    monkeypatch.setattr(config, "SIGNIN_GLOBAL_SEND_PER_HOUR", 0)  # breaker open: nothing goes out
+    start(client, email_of("marcus"))
+    assert signin.alarms(1)["breaker"] == 1
+
+    # the sender queue is full: the same 200 (every email alike), counted as held back
+    monkeypatch.setattr(signin.SENDER, "submit", lambda job: False)
+    full = [start(client, e) for e in (email_of("priya"), UNKNOWN)]
+    assert [r.status_code for r in full] == [200, 200]
+    assert _shape(full[0]) == _shape(full[1])
+    assert printed() == "1 3"
+    with _control() as c:  # an audit row with no email, tenant or user
+        rows = c.execute("SELECT email_key, tenant_id, user_id FROM signin_audit WHERE detail = 'queue_full'"
+                         ).fetchall()
+    assert len(rows) == 2 and all(r["email_key"] is None and r["tenant_id"] is None for r in rows)
+    with _control() as c:  # an hour later the gauges drop back to 0 and the alert closes
+        c.execute("UPDATE signin_audit SET at = at - interval '61 minutes'")
+    assert printed() == "0 0"
+
+
 def test_the_device_cap_refuses_a_sixth_device(client, outbox, monkeypatch):
     monkeypatch.setattr(config, "SIGNIN_MAX_DEVICES", 1)
     email = email_of("ada")
