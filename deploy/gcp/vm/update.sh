@@ -2,6 +2,8 @@
 case "$(head -c 65536 "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" in *$'\r'*) echo "refused: ${BASH_SOURCE[0]:-$0} has Windows (CRLF) line endings; check it out again with LF (.gitattributes)" >&2; exit 2;; esac #
 # On request only (the VM never auto-updates): move to ONE EXPLICIT, reviewed commit, then rebuild and
 # restart the shared stack. Per-user containers keep running. Prints the before and after commits.
+# Before the checkout it brings Caddy to the target commit's Caddyfile (lib.sh caddy_update): unchanged ->
+# nothing; changed -> validated, written in place, reloaded, running config verified (restart if needed).
 # Updating a per-user gated image needs that user re-provisioned (see RUNBOOK.md).
 #
 #   sudo bash /opt/int3/deploy/gcp/vm/update.sh <commit-sha>
@@ -23,6 +25,9 @@ sha="$(git rev-parse -q --verify "$want^{commit}" 2>/dev/null)" \
   || { echo "[update] refused: commit $want not found after fetching $INT3_REF" >&2; exit 1; }
 git merge-base --is-ancestor "$sha" FETCH_HEAD \
   || { echo "[update] refused: $want is not on $INT3_REF" >&2; exit 1; }
+# Caddy first, with the TARGET's renderer (lib.sh caddy_update): an invalid or unappliable Caddyfile stops
+# here, before the checkout and the brain update; new edges must never run behind an old Caddyfile (M6-D12).
+caddy_update "$sha" || { echo "[update] stopped before the update: Caddy (above); still at $before" >&2; exit 1; }
 git checkout -q --detach "$sha"
 install -m 0644 deploy/gcp/systemd/*.service deploy/gcp/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
