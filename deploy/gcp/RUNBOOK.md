@@ -299,11 +299,16 @@ its counts must equal the manifest. Run by hand: `sudo systemctl start int3-rest
 `int3-backup-metrics.timer` runs every 10 minutes. It publishes:
 - the age of the last good backup and restore test;
 - the age of the last good ingestion worker run (minutes) and retention run (hours), from their `.ok` files;
-- how many forwarded messages the worker gave up on in the last 24 h (`worker --given-up-hours 24`).
+- how many forwarded messages the worker gave up on in the last 24 h (`worker --given-up-hours 24`);
+- M6 sign-in, over the last hour: emails locked out, and codes held back by the circuit breaker or a full
+  send queue (`python -m app.launcher.signin --alarms-hours 1`, counts from the sign-in audit).
 
 `bash deploy/gcp/ops.sh backup-alert` sets the backup policy: backup older than 26 h, or restore test older
 than 8 days. `bash deploy/gcp/ops.sh ingest-alert` sets the ingestion policy: no good worker run in 1 h, no
-good retention run in 26 h, or any given-up message. Both email the 'int3 alerts' channel.
+good retention run in 26 h, or any given-up message. `bash deploy/gcp/ops.sh signin-alert` sets the sign-in
+policy: any lockout or any held-back code in the last hour. Not created yet; run it when email sign-in is
+switched on for a tenant. All three email the 'int3 alerts' channel. These are gauges, not log-based
+metrics: the containers log to json-file on the VM, so Cloud Logging never sees the brain's log lines.
 
 **Real restore:** stop the stack, remove the `int3_pgdata` volume, start only the database through lib.sh
 (it loads the secrets and the public URLs that `stack-up.sh` recorded in `/var/lib/int3/local-urls.env`):
@@ -311,6 +316,64 @@ good retention run in 26 h, or any given-up message. Both email the 'int3 alerts
 `gunzip -c postgres.sql.gz | docker exec -i int3-db-1 psql -U brain -d postgres`, then start the stack.
 Secrets come from Secret Manager, and **without `int3-stack-env` the encrypted provider keys cannot be
 decrypted**: never delete that secret. Hermes volumes: untar into `hermes-home-int3-<tenant>-<user>`.
+
+## Signing in (M6: email codes; built, not deployed)
+
+Launchers from 0.3.0 sign in with a work email and a 6-digit code, and keep invites behind **Have an invite
+link?**. The design is in `docs/M6_SIGNIN_DESIGN.md`; the partner-facing steps are in
+`docs/PARTNER_GUIDE_LOCAL.md` "Signing in".
+
+**Default: invites only.** Every tenant is `{invite}`, including the ones that existed before control v10.
+Email codes are on for a tenant only after an operator switches them on. Until a mail provider is
+configured on the VM, don't switch them on for anyone: starts still answer 200, but every code ends as
+`send_failed`.
+
+**Mail settings the brain will need** (names only; the provider, Amazon SES ap-southeast-1 or Postmark, is
+the partner company's choice, M6-D1). They are not yet passed to the brain service in
+`deploy/hermes/docker-compose.yml`. That wiring comes with the provider:
+
+| Setting | Where it will live |
+|---|---|
+| `MAIL_SMTP_HOST`, `MAIL_SMTP_PORT` (587) | `deploy/hermes/.env` |
+| `MAIL_SMTP_USER` | `deploy/hermes/.env` |
+| `MAIL_SMTP_PASSWORD` | Secret Manager, loaded like the other secrets (`fetch-secrets.sh`); never in `.env` or git |
+| `MAIL_SMTP_TLS` | `starttls` (the brain refuses `none` in production; `none` is for the local fake only) |
+| `MAIL_FROM` | `deploy/hermes/.env`: a sender on the company-domain subdomain (M6-D2), with SPF/DKIM/DMARC set up |
+
+Optional, with working defaults: `SIGNIN_IP_START_PER_HOUR` (20), `SIGNIN_IP_VERIFY_PER_HOUR` (60),
+`SIGNIN_GLOBAL_SEND_PER_HOUR` (500, the circuit breaker), `SIGNIN_SEND_QUEUE_MAX` (1000 queued mails per
+brain process), `SIGNIN_AUDIT_DAYS` (365). `SIGNIN_TRUSTED_PEERS` is already set by the deploy compose (the
+two edges). The brain trusts the edge's client-IP header only from those peers. Caddy sets that header only
+on the two sign-in routes, and overwrites whatever value the client sent.
+
+**Switching a tenant on** (in the brain container, `python -m app.launcher.admin ...`):
+1. `set-email-domains --tenant T <domain>[,<domain>]`: the domains the company has shown it owns.
+2. `add-user --tenant T --email <work email> --name "<name>"`, for each person not yet in the tenant.
+3. `set-signin-methods --tenant T invite,email_code`. Both ways now work.
+4. `bash deploy/gcp/ops.sh signin-alert`, once.
+5. Later, when everyone has signed in once: `set-signin-methods --tenant T email_code` turns invites off and
+   expires the tenant's unused invites in the same step. Devices already signed in stay signed in.
+
+**Day to day**
+- `signin-stats --tenant T [--days 7]`: counts only. If `sent` is far above `verified`, the company's
+  mail filter is probably holding the codes; ask their IT team to allow the sender.
+- `signin-unlock --email <address>`: lifts a lockout. A lockout means 3 codes died from wrong tries
+  within 24 h; it blocks new codes for that email for 24 h. The unlock is audited.
+- `deactivate-user --tenant T --user U`: for leavers. It signs out all their devices at once, expires
+  their unused invites and refuses new codes. Their refresh fails too.
+- Alerts: a lockout may be someone guessing codes for that person. Check `signin-stats`; unlock only
+  after talking to the person. A breaker or queue alert means codes are not going out at all: check the
+  provider, and `docker logs` of the brain for `sign-in code not sent` lines (they hold no email address).
+
+**Limits** (M6-D4/D6):
+- a code lasts 10 minutes and allows 5 tries;
+- per email: 1 code a minute, 5 an hour, 10 a day;
+- 5 signed-in devices per person (email-code sign-in only).
+Codes are sent by one dedicated sender thread per brain process, never by a request thread. A restart
+drops queued codes, and the user asks for a new one.
+
+**Built-in server:** releases are built with none until the company's permanent sign-in hostname exists
+(`launcher/README.md` "Built-in server"). Until then, a PC's first sign-in uses an invite link.
 
 ## What lives where
 

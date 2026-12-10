@@ -38,6 +38,58 @@ again on the new version. If int3 ever says a check needs a newer int3, the same
 appears next to that message. If an update can't be installed, int3 says so and the version you have
 keeps working.
 
+## Signing in
+
+There are two ways to sign in. Your company decides which ones are switched on. **During the pilot, use
+the invite link we send you.** Sign-in with your work email will be switched on for your company later,
+and we'll tell you when.
+
+**With an invite link**
+
+1. If int3 shows **Work email**, click **Have an invite link?** underneath it.
+2. Paste the whole link we sent you and continue.
+
+An invite link works once and expires after 7 days. If yours has expired, ask us for a new one.
+
+**With your work email (once it's switched on for your company)**
+
+1. Type your work email and click **Send code**.
+2. Within a minute you get an email titled **Your int3 sign-in code**. Type the 6 digits into int3.
+   Pasting is fine, and spaces don't matter.
+3. You're signed in.
+
+Good to know about codes:
+- A code works for 10 minutes and only in the int3 window that asked for it.
+- After 5 wrong tries the code stops working. Click **Send a new code** to get another.
+- **Send a new code** is greyed out for a minute after each code. Only the newest code works.
+- **Use a different email** takes you back if you mistyped your address.
+- int3 shows the same screen for any email you type. If the email isn't an int3 account at your company,
+  no code arrives. Check the address, then ask your int3 admin.
+- **Never give the code to anyone.** int3 staff will never ask for it. If you get a code you didn't ask
+  for, ignore it.
+
+**If no code arrives**
+- Wait a minute.
+- Check your Junk or Quarantine folder.
+- Check the address you typed.
+- If codes never arrive, your company's mail filter may be holding them. Tell us and we'll work it out
+  with your IT team.
+- After several codes have been used up with wrong tries, your email is paused from signing in for a
+  day, and no more codes arrive. Tell us and we can lift it.
+
+**Messages you might see**
+- "Too many attempts from this network. Try again in an hour." Many sign-ins came from your office
+  network in a short time. Wait an hour.
+- "You're already signed in on 5 devices…" Sign out an old PC first: on any signed-in PC, go to
+  **Account**, then **Signed-in devices**.
+
+**A PC that has never signed in to int3** asks for an invite link the first time: "This PC doesn't know
+your int3 server yet." After that, it remembers your company's server, even after you sign out.
+
+**Switching person or leaving.** **Switch user** signs this PC out and goes back to the sign-in screen. When
+someone leaves, the company admin asks us to deactivate them. Their PCs are signed out at once and new codes
+stop.
+
 ## Getting Hermes (int3 does this with you)
 
 You don't need to install Hermes first. Open **int3**: if Hermes isn't on this PC yet, int3 shows **Get
