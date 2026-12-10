@@ -59,20 +59,14 @@ async function call(cmd, args) {
   try {
     return await invoke(cmd, args)
   } catch (e) {
-    if (e && e.kind === 'signed_out') {
-      show('signin')
-      $('signin-error').textContent = 'You were signed out on this device. Sign in again with a new invite.'
-      $('signin-error').hidden = false
-    }
+    if (e && e.kind === 'signed_out') showSignin('You were signed out on this device. Sign in again.')
     throw e
   }
 }
 
 // The background check can sign this device out (local mode: Hermes connected to Hermes Cloud).
 window.__TAURI__.event.listen('int3-signed-out', ev => {
-  show('signin')
-  $('signin-error').textContent = String(ev.payload || 'You were signed out on this device.')
-  $('signin-error').hidden = false
+  showSignin(String(ev.payload || 'You were signed out on this device.'))
 })
 
 // The background check found Hermes's setup changed and the server refused it: the brain has stopped.
@@ -468,9 +462,97 @@ function memoryError(e) {
   msg.textContent = message(e)
 }
 
+// ── sign-in (M6): work email -> 6-digit code; an invite link one click away ──────────────────────────
+// The email and the code live only in these fields; the challenge never reaches this page (Rust keeps it).
+
+let emailSignin = true  // false: this PC knows no int3 server yet, so the first sign-in needs an invite link
+let resendTimer = null
+
+function signinError(text) {
+  $('signin-error').textContent = text || ''
+  $('signin-error').hidden = !text
+}
+
+function signinStep(step) {
+  for (const s of ['email', 'code', 'invite']) $(`step-${s}`).hidden = s !== step
+  $('have-invite').hidden = step === 'invite'
+  $('use-email').hidden = step !== 'invite' || !emailSignin
+  if (step !== 'code') stopResendTimer()
+  const focus = { email: 'email', code: 'code', invite: 'invite' }[step]
+  setTimeout(() => $(focus).focus(), 0)
+}
+
+function stopResendTimer() {
+  if (resendTimer) clearInterval(resendTimer)
+  resendTimer = null
+}
+
+// "Send a new code" stays greyed for resend_after seconds (the server sends at most one code a minute).
+function startResendTimer(seconds) {
+  stopResendTimer()
+  let left = seconds
+  const link = $('resend')
+  const tick = () => {
+    link.setAttribute('aria-disabled', left > 0 ? 'true' : 'false')
+    $('resend-wait').textContent = left > 0 ? `(in ${left} s)` : ''
+    if (left <= 0) stopResendTimer()
+    left -= 1
+  }
+  tick()
+  resendTimer = setInterval(tick, 1000)
+}
+
+function showSignin(message) {
+  $('email').value = ''
+  $('code').value = ''
+  $('invite').value = ''
+  signinStep(emailSignin ? 'email' : 'invite')
+  signinError(message)
+  show('signin')
+}
+
+async function sendCode() {
+  signinError('')
+  const email = $('email').value.trim()
+  $('send-code').disabled = true
+  try {
+    const r = await invoke('email_start', { email })
+    $('code').value = ''
+    $('code-sent').textContent = `Enter the 6-digit code we sent to ${email}. It expires in ${Math.round(r.expires_in / 60)} minutes.`
+    signinStep('code')
+    startResendTimer(r.resend_after)
+  } catch (e) {
+    signinError(message(e))
+  } finally {
+    $('send-code').disabled = false
+  }
+}
+
+async function verifyCode() {
+  signinError('')
+  const code = $('code').value
+  $('code').value = '' // sent once; never left in the field
+  $('verify-code').disabled = true
+  try {
+    await call('email_verify', { code })
+    $('email').value = ''
+    stopResendTimer()
+    await enterApp()
+  } catch (e) {
+    signinError(message(e))
+    $('code').focus()
+  } finally {
+    $('verify-code').disabled = false
+  }
+}
+
 async function signOut() {
   await call('sign_out').catch(() => {})
+  emailSignin = !!(await invoke('status').catch(() => ({}))).email_signin // the last server stays known
   $('invite').value = ''
+  $('email').value = ''
+  $('code').value = ''
+  signinStep(emailSignin ? 'email' : 'invite')
   $('signin-error').hidden = true
   $('launch-msg').hidden = true // the previous user's launch notice must not carry over
   $('brain-msg').hidden = true
@@ -498,6 +580,27 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
   $('signin').onclick = signIn
   $('invite').onkeydown = ev => { if (ev.key === 'Enter') signIn() }
+  $('send-code').onclick = sendCode
+  $('email').onkeydown = ev => { if (ev.key === 'Enter') sendCode() }
+  $('verify-code').onclick = verifyCode
+  $('code').oninput = () => { // a pasted "123 456" or "123-456" becomes 123456
+    const digits = $('code').value.replace(/[^0-9]/g, '').slice(0, 6)
+    if (digits !== $('code').value) $('code').value = digits
+  }
+  $('code').onkeydown = ev => { if (ev.key === 'Enter') verifyCode() }
+  $('resend').onclick = ev => {
+    ev.preventDefault()
+    if ($('resend').getAttribute('aria-disabled') !== 'true') sendCode()
+  }
+  $('other-email').onclick = ev => {
+    ev.preventDefault()
+    invoke('email_cancel').catch(() => {})
+    signinError('')
+    $('code').value = ''
+    signinStep('email')
+  }
+  $('have-invite').onclick = ev => { ev.preventDefault(); signinError(''); signinStep('invite') }
+  $('use-email').onclick = ev => { ev.preventDefault(); signinError(''); signinStep('email') }
   $('launch').onclick = () => launch(false)
   $('get-hermes').onclick = async () => {
     const line = $('hermes-line')
@@ -553,14 +656,11 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   await untilHermesInstalled()  // the prerequisite: nothing else is useful without Hermes Desktop
   const s = await invoke('status')
-  if (!s.signed_in) return show('signin')
+  emailSignin = !!s.email_signin
+  if (!s.signed_in) return showSignin(emailSignin ? '' : "This PC doesn't know your int3 server yet. Use the invite link you were sent.")
   try {
     await enterApp()
   } catch (e) {
-    if (!(e && e.kind === 'signed_out')) {
-      show('signin')
-      $('signin-error').textContent = message(e)
-      $('signin-error').hidden = false
-    }
+    if (!(e && e.kind === 'signed_out')) showSignin(message(e))
   }
 })

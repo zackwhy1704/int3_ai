@@ -37,18 +37,40 @@
   <main id="view-signin" class="view center" hidden>
     <section class="card narrow">
       <div class="brand"><span class="logo" aria-hidden="true"></span>int3</div>
-      <h1>Sign in</h1>
-      <p class="muted">Paste the invite link you were sent. It works once.</p>
-      <!-- Deliberately NOT a <form>: WebView2 saved submitted invite links into its autofill store
+      <h1>Sign in to int3</h1>
+      <!-- Deliberately NOT <form>s: WebView2 saved submitted invite links into its autofill store
            (EBWebView\Default\Web Data) despite autocomplete="off". With autofill disabled for the
-           window (tauri.conf.json generalAutofillEnabled=false) and no form submission, the field
-           is cleared and never persisted. -->
-      <div class="signin">
-        <label for="invite">Invite link</label>
-        <input id="invite" type="text" autocomplete="off" spellcheck="false" placeholder="https://…/invite#cb_inv_…">
-        <button type="button" id="signin" class="primary">Sign in</button>
+           window (tauri.conf.json generalAutofillEnabled=false) and no form submission, the fields
+           are cleared and never persisted. The same holds for the email and the code. -->
+      <div id="step-email">
+        <div class="signin">
+          <label for="email">Work email</label>
+          <input id="email" type="email" autocomplete="off" spellcheck="false" autofocus>
+          <button type="button" id="send-code" class="primary">Send code</button>
+        </div>
+      </div>
+      <div id="step-code" hidden>
+        <p id="code-sent"></p>
+        <p class="muted small">We've sent a code to the address you entered, if it belongs to an int3 user. It can
+          take a minute. Check junk or quarantine.</p>
+        <div class="signin">
+          <label for="code">Code</label>
+          <input id="code" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="12">
+          <button type="button" id="verify-code" class="primary">Sign in</button>
+        </div>
+        <p class="small links"><a href="#" id="resend" aria-disabled="true">Send a new code</a>
+          <span id="resend-wait" class="muted"></span> &middot; <a href="#" id="other-email">Use a different email</a></p>
+      </div>
+      <div id="step-invite" hidden>
+        <p class="muted">Paste the invite link you were sent. It works once.</p>
+        <div class="signin">
+          <label for="invite">Invite link</label>
+          <input id="invite" type="text" autocomplete="off" spellcheck="false" placeholder="https://…/invite#cb_inv_…">
+          <button type="button" id="signin" class="primary">Sign in</button>
+        </div>
       </div>
       <p id="signin-error" class="error" role="alert" hidden></p>
+      <p class="small links"><a href="#" id="have-invite">Have an invite link?</a><a href="#" id="use-email" hidden>Sign in with your work email</a></p>
     </section>
   </main>
 

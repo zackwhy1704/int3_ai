@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! int3 launcher (M1, Windows alpha). Sign in with an invite link, see your brains by
+//! int3 launcher (M1, Windows alpha). Sign in with your work email (M6) or an invite link, see your brains by
 //! name, launch STOCK Hermes Desktop against your own gated backend, switch user, sign out.
 //!
-//! On disk this launcher keeps launcher.json = {"server": "<origin>"} and, after a one-click Hermes
+//! On disk this launcher keeps launcher.json = {"server": "<origin>", "home": "<last origin>"} and, after a one-click Hermes
 //! install, install.log (exit codes only, install.rs); the refresh token is in Windows Credential
 //! Manager. No brain content is stored anywhere by it.
 
@@ -35,22 +35,55 @@ fn config_path() -> PathBuf {
     data_dir().join("launcher.json")
 }
 
-fn load_server() -> Option<String> {
-    let text = std::fs::read_to_string(config_path()).ok()?;
-    serde_json::from_str::<Value>(&text).ok()?["server"].as_str().map(str::to_string)
+fn load_config() -> Value {
+    std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
+fn load_server() -> Option<String> {
+    load_config()["server"].as_str().map(str::to_string)
+}
+
+/// M6: the server this PC last signed in to. Kept after sign-out / switch user (it is not a credential), so the
+/// next person signs in with their work email without an invite link.
+fn load_home() -> Option<String> {
+    let c = load_config();
+    c["home"].as_str().or(c["server"].as_str()).map(str::to_string)
+}
+
+/// launcher.json = {"server": <signed-in server>, "home": <last server>}. Signing out drops "server" only.
 fn save_server(server: Option<&str>) -> Result<(), String> {
-    match server {
-        Some(s) => {
-            std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
-            std::fs::write(config_path(), json!({ "server": s }).to_string()).map_err(|e| e.to_string())
+    let home = server.map(str::to_string).or_else(load_home);
+    let value = match (server, home) {
+        (Some(s), _) => json!({ "server": s, "home": s }),
+        (None, Some(h)) => json!({ "home": h }),
+        (None, None) => {
+            return match std::fs::remove_file(config_path()) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }
         }
-        None => match std::fs::remove_file(config_path()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        },
-    }
+    };
+    std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(config_path(), value.to_string()).map_err(|e| e.to_string())
+}
+
+/// Where email sign-in goes, first that exists: CB_LAUNCHER_SERVER (tests, local stack), the server this PC last
+/// signed in to, the build's INT3_DEFAULT_SERVER (set at release build time; none in this source). Only https
+/// (or http on loopback) is used. None: the first sign-in on this PC needs an invite link.
+fn pick_server(env: Option<String>, home: Option<String>, built_in: Option<&str>) -> Option<String> {
+    [env, home, built_in.map(str::to_string)]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .find(|s| url::Url::parse(s).map_or(false, |u| api::is_secure_url(&u) && u.path() == "/"))
+}
+
+fn signin_server() -> Option<String> {
+    pick_server(std::env::var("CB_LAUNCHER_SERVER").ok(), load_home(), option_env!("INT3_DEFAULT_SERVER"))
+}
+
+fn device_label() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
 }
 
 /// Errors cross to the page as {kind, message}; `signed_out` sends it back to the sign-in screen.
@@ -67,15 +100,34 @@ fn fail(message: impl Into<String>) -> Value {
 
 #[tauri::command]
 fn status(session: State<'_, Session>) -> Value {
-    json!({"signed_in": session.has_refresh(), "server": session.server()})
+    json!({"signed_in": session.has_refresh(), "server": session.server(), "email_signin": signin_server().is_some()})
 }
 
 #[tauri::command]
 async fn sign_in(session: State<'_, Session>, invite_link: String) -> Result<Value, Value> {
-    let label = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
-    let server = session.sign_in(&invite_link, &label).await.map_err(err)?;
+    let server = session.sign_in(&invite_link, &device_label()).await.map_err(err)?;
     save_server(Some(&server)).map_err(fail)?;
     me(session).await
+}
+
+/// M6: email the person a sign-in code. The page gets {expires_in, resend_after}; never the challenge.
+#[tauri::command]
+async fn email_start(session: State<'_, Session>, email: String) -> Result<Value, Value> {
+    let server = signin_server().ok_or_else(|| fail("This PC doesn't know your int3 server yet. Use the invite link you were sent."))?;
+    session.email_start(&server, &email, &device_label()).await.map_err(fail)
+}
+
+/// M6: the code, sent once; on success this device is signed in (as after an invite).
+#[tauri::command]
+async fn email_verify(session: State<'_, Session>, code: String) -> Result<Value, Value> {
+    let server = session.email_verify(&code, &device_label()).await.map_err(fail)?;
+    save_server(Some(&server)).map_err(fail)?;
+    me(session).await
+}
+
+#[tauri::command]
+fn email_cancel(session: State<'_, Session>) {
+    session.forget_challenge();
 }
 
 #[tauri::command]
@@ -323,7 +375,7 @@ async fn launch_local(app: tauri::AppHandle, session: State<'_, Session>, restar
 
 /// The server signed this device out (it saw a Hermes Cloud agent in Hermes's connections.json, so
 /// this PC's Hermes home may be uploaded): forget it here as Sign out does. The brain token leaves
-/// .env; signing in again needs a new invite.
+/// .env; the person signs in again (email code, or an invite).
 async fn forget_device(session: &Session) {
     session.sign_out().await;
     let _ = local::set_token(None);
@@ -522,7 +574,39 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(Session::new(load_server()))
-        .invoke_handler(tauri::generate_handler![status, sign_in, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out, app_version, check_update, install_update, review_count, review_list, review_decide])
+        .invoke_handler(tauri::generate_handler![status, sign_in, email_start, email_verify, email_cancel, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out, app_version, check_update, install_update, review_count, review_list, review_decide])
         .run(tauri::generate_context!())
         .expect("error while running the int3 launcher");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_home, load_server, pick_server, save_server};
+
+    #[test]
+    fn email_sign_in_server_precedence_and_only_secure_origins() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(pick_server(some("http://127.0.0.1:8000"), some("https://a.example"), Some("https://b.example")).as_deref(),
+                   Some("http://127.0.0.1:8000"));
+        assert_eq!(pick_server(None, some("https://a.example/"), Some("https://b.example")).as_deref(), Some("https://a.example"));
+        assert_eq!(pick_server(None, None, Some("https://b.example")).as_deref(), Some("https://b.example"));
+        assert_eq!(pick_server(some("http://a.example"), None, None), None, "plain http off loopback");
+        assert_eq!(pick_server(some("https://a.example/invite"), None, None), None, "an origin, not a path");
+        assert_eq!(pick_server(some("not a url"), some("https://a.example"), None).as_deref(), Some("https://a.example"));
+        assert_eq!(pick_server(None, None, None), None);
+    }
+
+    #[test]
+    fn sign_out_keeps_only_the_last_server_and_nothing_else_is_written() {
+        let dir = std::env::temp_dir().join(format!("int3-launcher-test-{}", std::process::id()));
+        std::env::set_var("CB_LAUNCHER_DATA_DIR", &dir);
+        save_server(Some("https://a.example")).unwrap();
+        assert_eq!(load_server().as_deref(), Some("https://a.example"));
+        save_server(None).unwrap();
+        assert_eq!(load_server(), None);
+        assert_eq!(load_home().as_deref(), Some("https://a.example"));
+        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("launcher.json")).unwrap()).unwrap();
+        assert_eq!(on_disk, serde_json::json!({"home": "https://a.example"}), "no code, challenge or token on disk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

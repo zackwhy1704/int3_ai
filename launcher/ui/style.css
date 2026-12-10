@@ -108,4 +108,6 @@ dialog::backdrop { background: rgba(0, 0, 0, .4); }
 .review-card p { margin: 4px 0; }
 .review-card blockquote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--line); color: var(--muted); }
 .review-edit { display: inline-flex; gap: 6px; align-items: center; }
-.review-edit input { min-width: 220px; }
+.review-edit input { min-width: 220px; }/* M6 sign-in: small text links under the sign-in steps; "Send a new code" is greyed until it may be used. */
+.links a + a { margin-left: 14px; }
+.links a[aria-disabled="true"] { color: var(--muted); pointer-events: none; text-decoration: none; }

@@ -55,10 +55,41 @@ pub fn parse_invite(link: &str) -> Result<(String, String), String> {
     Ok((server, code))
 }
 
+/// M6 sign-in by email code: what the person is told. Plain, and never revealing whether an email exists.
+pub const MSG_OFFLINE: &str = "Can't reach int3. Check your internet connection.";
+pub const MSG_RATE_LIMITED: &str = "Too many attempts from this network. Try again in an hour.";
+pub const MSG_CODE_DEAD: &str = "This code can't be used any more. Send a new code.";
+pub const MSG_CODE_FORMAT: &str = "Enter the 6-digit code from the email.";
+pub const MSG_NO_CHALLENGE: &str = "Send a code first.";
+
+/// The message for a failed `email/start` or `email/verify` answer (status + JSON body).
+pub fn email_error(status: u16, body: &Value) -> String {
+    match status {
+        401 => match body["attempts_left"].as_u64() {
+            Some(n) if n > 0 => format!("That code isn't right. You have {n} {} left.", if n == 1 { "try" } else { "tries" }),
+            _ => MSG_CODE_DEAD.into(),
+        },
+        429 => MSG_RATE_LIMITED.into(),
+        409 => format!(
+            "You're already signed in on {} devices. Sign one out (Account, Signed-in devices) on another PC, then try again.",
+            body["max"].as_u64().unwrap_or(5)
+        ),
+        _ => format!("int3 couldn't do that right now (server answered {status}). Try again in a few minutes."),
+    }
+}
+
+/// The 6 digits of a typed or pasted code ("123 456", "123-456" are fine), or None.
+pub fn clean_code(typed: &str) -> Option<String> {
+    let digits: String = typed.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    (digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit())).then_some(digits)
+}
+
 pub struct Session {
     http: reqwest::Client,
     server: Mutex<Option<String>>,
     access: Mutex<Option<String>>,
+    /// M6: (server, challenge id) of the code this launcher asked for. Memory only, never on disk or on the page.
+    challenge: Mutex<Option<(String, String)>>,
     keyring_service: String,
 }
 
@@ -73,6 +104,7 @@ impl Session {
                 .expect("http client"),
             server: Mutex::new(server),
             access: Mutex::new(None),
+            challenge: Mutex::new(None),
             keyring_service: std::env::var("CB_LAUNCHER_KEYRING_SERVICE").unwrap_or_else(|_| KEYRING_SERVICE.into()),
         }
     }
@@ -124,6 +156,53 @@ impl Session {
         self.store_pair(&server, &pair)?;
         *self.server.lock().unwrap() = Some(server.clone());
         Ok(server)
+    }
+
+    /// An unauthenticated POST whose failure body matters (M6 email sign-in): (status, JSON body).
+    async fn post_public(&self, server: &str, path: &str, body: Value) -> Result<(u16, Value), String> {
+        let resp = self.http.post(format!("{server}{path}")).json(&body).send().await.map_err(|_| MSG_OFFLINE.to_string())?;
+        let status = resp.status().as_u16();
+        Ok((status, resp.json().await.unwrap_or(Value::Null)))
+    }
+
+    /// M6: ask `server` to email a sign-in code. The answer is the same whether or not the email is an int3
+    /// user's; the challenge id stays in this process. Returns {expires_in, resend_after} for the page.
+    pub async fn email_start(&self, server: &str, email: &str, device_label: &str) -> Result<Value, String> {
+        let email = email.trim();
+        if email.is_empty() || !email.contains('@') {
+            return Err("Enter your work email address.".into());
+        }
+        let (status, body) = self
+            .post_public(server, "/launcher/auth/email/start", json!({"email": email, "label": device_label, "platform": "windows"}))
+            .await?;
+        if status != 200 {
+            return Err(email_error(status, &body));
+        }
+        let challenge = body["challenge"].as_str().ok_or_else(|| email_error(502, &Value::Null))?.to_string();
+        *self.challenge.lock().unwrap() = Some((server.to_string(), challenge));
+        Ok(json!({"expires_in": body["expires_in"], "resend_after": body["resend_after"]}))
+    }
+
+    /// M6: send the typed code once for the pending challenge; on success this device is signed in.
+    pub async fn email_verify(&self, typed: &str, device_label: &str) -> Result<String, String> {
+        let code = clean_code(typed).ok_or_else(|| MSG_CODE_FORMAT.to_string())?;
+        let (server, challenge) = self.challenge.lock().unwrap().clone().ok_or_else(|| MSG_NO_CHALLENGE.to_string())?;
+        let (status, body) = self
+            .post_public(&server, "/launcher/auth/email/verify",
+                         json!({"challenge": challenge, "code": code, "label": device_label, "platform": "windows"}))
+            .await?;
+        if status != 200 {
+            return Err(email_error(status, &body));
+        }
+        self.store_pair(&server, &body).map_err(|e| e.to_string())?;
+        *self.challenge.lock().unwrap() = None;
+        *self.server.lock().unwrap() = Some(server.clone());
+        Ok(server)
+    }
+
+    /// "Use a different email": forget the pending challenge.
+    pub fn forget_challenge(&self) {
+        *self.challenge.lock().unwrap() = None;
     }
 
     async fn refresh(&self, server: &str) -> Result<String, ApiError> {
@@ -182,8 +261,31 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_secure_url, parse_invite};
+    use super::{clean_code, email_error, is_secure_url, parse_invite, MSG_CODE_DEAD, MSG_RATE_LIMITED};
+    use serde_json::json;
     use url::Url;
+
+    #[test]
+    fn email_sign_in_errors_are_plain_and_count_down() {
+        let wrong = |n| email_error(401, &json!({"error": "code_wrong_or_expired", "attempts_left": n}));
+        assert_eq!(wrong(4), "That code isn't right. You have 4 tries left.");
+        assert_eq!(wrong(1), "That code isn't right. You have 1 try left.");
+        assert_eq!(wrong(0), MSG_CODE_DEAD);
+        assert_eq!(email_error(401, &json!(null)), MSG_CODE_DEAD);
+        assert_eq!(email_error(429, &json!({"error": "rate_limited"})), MSG_RATE_LIMITED);
+        assert!(email_error(409, &json!({"error": "too_many_devices", "max": 5})).contains("signed in on 5 devices"));
+        assert!(email_error(500, &json!(null)).contains("500"));
+    }
+
+    #[test]
+    fn a_pasted_code_is_accepted_with_spaces_or_a_dash_and_nothing_else() {
+        assert_eq!(clean_code("042917").as_deref(), Some("042917"));
+        assert_eq!(clean_code(" 042 917 ").as_deref(), Some("042917"));
+        assert_eq!(clean_code("042-917").as_deref(), Some("042917"));
+        for bad in ["", "12345", "1234567", "12345a", "١٢٣٤٥٦"] {
+            assert_eq!(clean_code(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn invite_link_gives_server_and_code() {
