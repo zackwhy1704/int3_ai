@@ -68,7 +68,8 @@ fn save_server(server: Option<&str>) -> Result<(), String> {
 }
 
 /// Where email sign-in goes, first that exists: CB_LAUNCHER_SERVER (tests, local stack), the server this PC last
-/// signed in to, the build's INT3_DEFAULT_SERVER (set at release build time; none in this source). Only https
+/// signed in to, the build's INT3_DEFAULT_SERVER (only via `release.ps1 -BuiltInServer`, and left empty until the
+/// company's permanent sign-in hostname exists: launcher/README.md "Built-in server"). Only https
 /// (or http on loopback) is used. None: the first sign-in on this PC needs an invite link.
 fn pick_server(env: Option<String>, home: Option<String>, built_in: Option<&str>) -> Option<String> {
     [env, home, built_in.map(str::to_string)]

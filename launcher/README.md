@@ -8,7 +8,7 @@ WebView2 profile and the installer's upgrade identity hang off it; never change 
 
 | | |
 |---|---|
-| Sign in | paste the invite link (`https://<server>/invite#cb_inv_…`), single use |
+| Sign in | (0.3.0, M6) work email, then the 6-digit code mailed to it; or **Have an invite link?**: paste it (`https://<server>/invite#cb_inv_…`), single use. Which server email sign-in uses: see **Built-in server** below |
 | Library | brain names from `GET /launcher/me` |
 | Launch | `POST /launcher/launch` → a 12 h desktop token for *your* backend, written into Hermes's registry as **int3 - &lt;user&gt;@&lt;tenant&gt;**; Hermes started |
 | Account | name, company, role, server health, signed-in devices (sign out others), **admin only:** set the company model key (opens the key-entry page in the browser) |
@@ -50,6 +50,19 @@ npm ci                                  # @tauri-apps/cli 2.12.1 (exact)
 npm test                                # cargo test: registry merge/refusals, invite parsing, version policy, OS build parse
 ./node_modules/.bin/tauri build         # unsigned for the updater: fails at the updater-signing step; use release.ps1
 ```
+
+**Built-in server** (`INT3_DEFAULT_SERVER`, M6). Email sign-in needs to know which int3 server to ask before
+anyone has signed in. The launcher uses, first that exists: `CB_LAUNCHER_SERVER` (tests, the local stack), the
+server this PC last signed in to (`launcher.json` keeps it after sign-out), then the server built into the
+installer. Only `https://<host>` (or http on loopback) is used. **Releases are built with no built-in server
+until the company's permanent sign-in hostname exists**: a public installer lives on for months, so a temporary,
+IP-derived or tunnel name would keep sending new PCs to an address that later belongs to someone else. Until
+then, the first sign-in on a new PC is an invite link (**Have an invite link?**); after that the PC remembers
+its server and uses email codes. When the permanent name exists, build with
+`release.ps1 -BuiltInServer https://<permanent-name>`. The script refuses an IP address, wildcard-DNS names
+(sslip.io, nip.io), tunnel names, localhost and single-label names. It also refuses to run if
+`INT3_DEFAULT_SERVER` is already set in the shell, because cargo would bake in a stray value. Tested by
+`powershell -File launcher\test_release_guard.ps1` (no keys needed; it never builds).
 
 **Self-update** (`src-tauri/src/update.rs`, Tauri updater plugin). The launcher checks the `latest.json` asset
 of this repo's newest GitHub release (`tauri.conf.json` `plugins.updater.endpoints`) on start and before each
