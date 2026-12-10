@@ -17,6 +17,8 @@ container), never from the API process.
     python -m app.launcher.admin ingest-expire
     python -m app.launcher.admin ingest-stats --tenant brindlewood [--days 7]
     python -m app.launcher.admin set-signin-methods --tenant brindlewood invite,email_code
+    python -m app.launcher.admin set-email-domains --tenant brindlewood brindlewood.example
+    python -m app.launcher.admin add-user --tenant brindlewood --email new.person@brindlewood.example --name "New Person" [--id newp] [--scopes company-wide,operations] [--admin]
     python -m app.launcher.admin signin-unlock --email someone@brindlewood.example
     python -m app.launcher.admin signin-stats --tenant brindlewood [--days 7]
 
@@ -52,7 +54,9 @@ database is at the current version (`python -m app.tenants.admin migrate`).
 M6 sign-in (docs/M6_SIGNIN_DESIGN.md). `set-signin-methods` sets how the company's people may sign in to the
 launcher (invite, email_code; microsoft later). Taking `invite` away also expires the tenant's unused invites in
 the same transaction; signed-in devices stay signed in. `signin-unlock` lifts an email's sign-in lockout (3 dead
-codes in 24 h); it is audited. `signin-stats` prints counts only (events by method, devices by method); sent
+codes in 24 h); it is audited. `add-user` (M6-D3) adds a person who can then sign in with their work email:
+the tenant user (active), their memberships (default: the company-wide brains) and the email identity. The
+email's domain must be one of the tenant's `set-email-domains` list. `signin-stats` prints counts only (events by method, devices by method); sent
 far above verified means the company's mail filter is probably holding the codes.
 """
 
@@ -89,7 +93,8 @@ def _require_control_current(control) -> None:
 
 
 def _tenant(control, tenant_id: str) -> dict:
-    row = control.execute("SELECT id, launch_mode, cancelled_at, allowed_credential_sources, signin_methods"
+    row = control.execute("SELECT id, launch_mode, cancelled_at, allowed_credential_sources, signin_methods,"
+                          " email_domains"
                           " FROM tenants"
                           " WHERE id = %s", (tenant_id,)).fetchone()
     if row is None:
@@ -122,6 +127,56 @@ def _label(action: str, detail: str | None) -> str:
         detail = detail.rsplit(": ", 1)[-1]
         return detail if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,59}", detail) else "other"
     return detail if _LABEL.fullmatch(detail) else "other"
+
+
+_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_EMAIL_RE = re.compile(r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@([a-z0-9.-]+)$")
+
+
+def _add_user(control, a) -> None:
+    """M6-D3: one person who can sign in with their work email. Tenant user + memberships first (one tenant
+    transaction), then the identity; if the identity cannot be written the tenant user is removed again."""
+    t = _tenant(control, a.tenant)
+    if t["cancelled_at"] is not None:
+        raise SystemExit(f"tenant {a.tenant} is cancelled")
+    email = a.email.strip().lower()
+    m = _EMAIL_RE.match(email)
+    if not m:
+        raise SystemExit("that is not an email address")
+    if m.group(1) not in t["email_domains"]:
+        raise SystemExit(f"{m.group(1)} is not one of tenant {a.tenant}'s email domains"
+                         f" ({','.join(t['email_domains']) or 'none set: use set-email-domains'})")
+    if control.execute("SELECT 1 FROM identities WHERE email = %s", (email,)).fetchone():
+        raise SystemExit("that email already belongs to a user")
+    user_id = a.id or re.sub(r"[^a-z0-9_-]", "-", email.split("@")[0])[:40].strip("-")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", user_id):
+        raise SystemExit(f"bad user id {user_id!r}: use --id")
+    with admin_tenant_conn(a.tenant, vector=False) as tc:
+        with tc.transaction():
+            if tc.execute("SELECT 1 FROM users WHERE id = %s", (user_id,)).fetchone():
+                raise SystemExit(f"user id {user_id} is taken in {a.tenant}: use --id")
+            if a.scopes:
+                scopes = [x.strip() for x in a.scopes.split(",") if x.strip()]
+                known = {r["id"] for r in tc.execute("SELECT id FROM scopes WHERE id = ANY(%s)", (scopes,))}
+                if set(scopes) - known:
+                    raise SystemExit(f"no such scope(s): {', '.join(sorted(set(scopes) - known))}")
+            else:
+                scopes = [r["id"] for r in tc.execute("SELECT id FROM scopes WHERE kind = 'everyone' ORDER BY id")]
+            tc.execute("INSERT INTO users (id, name, title, email, is_admin) VALUES (%s, %s, %s, %s, %s)",
+                       (user_id, a.name, a.title, email, a.admin))
+            for sc in scopes:
+                tc.execute("INSERT INTO memberships (user_id, scope_id) VALUES (%s, %s)", (user_id, sc))
+        try:
+            control.execute("INSERT INTO identities (email, tenant_id, user_id) VALUES (%s, %s, %s)",
+                            (email, a.tenant, user_id))
+        except Exception:
+            with tc.transaction():
+                tc.execute("DELETE FROM memberships WHERE user_id = %s", (user_id,))
+                tc.execute("DELETE FROM users WHERE id = %s", (user_id,))
+            raise
+    print(f"added {user_id}@{a.tenant}{' (admin)' if a.admin else ''}, member of {len(scopes)} scope(s);"
+          f" they can sign in to the launcher with their work email"
+          f"{'' if 'email_code' in t['signin_methods'] else ' once email_code is in set-signin-methods'}")
 
 
 def _signin_stats(control, tenant_id: str, days: int) -> list[str]:
@@ -260,6 +315,17 @@ def main(argv: list[str] | None = None) -> None:
     ist = sub.add_parser("ingest-stats")
     ist.add_argument("--tenant", required=True)
     ist.add_argument("--days", type=int, default=7)
+    sed = sub.add_parser("set-email-domains")
+    sed.add_argument("--tenant", required=True)
+    sed.add_argument("domains", help="comma-separated, e.g. example.com,example.co.uk")
+    adu = sub.add_parser("add-user")
+    adu.add_argument("--tenant", required=True)
+    adu.add_argument("--email", required=True)
+    adu.add_argument("--name", required=True)
+    adu.add_argument("--id", help="user id (default: from the email's local part)")
+    adu.add_argument("--title", default="")
+    adu.add_argument("--scopes", help="comma-separated scope ids (default: every company-wide scope)")
+    adu.add_argument("--admin", action="store_true")
     sst = sub.add_parser("signin-stats")
     sst.add_argument("--tenant", required=True)
     sst.add_argument("--days", type=int, default=7)
@@ -422,6 +488,18 @@ def main(argv: list[str] | None = None) -> None:
                 raise SystemExit("--days must be at least 1")
             for line in _ingest_stats(control, a.tenant, a.days):
                 print(line)
+        elif a.cmd == "set-email-domains":
+            _require_control_current(control)
+            t = _tenant(control, a.tenant)
+            domains = sorted({d.strip().lower() for d in a.domains.split(",") if d.strip()})
+            bad = [d for d in domains if not _DOMAIN_RE.match(d)]
+            if bad or not domains:
+                raise SystemExit(f"not a domain: {', '.join(bad) or '(none given)'}")
+            control.execute("UPDATE tenants SET email_domains = %s WHERE id = %s", (domains, a.tenant))
+            print(f"tenant {a.tenant}: email domains {','.join(t['email_domains']) or '(none)'} -> {','.join(domains)}")
+        elif a.cmd == "add-user":
+            _require_control_current(control)
+            _add_user(control, a)
         elif a.cmd == "signin-stats":
             _require_control_current(control)
             _tenant(control, a.tenant)

@@ -430,3 +430,35 @@ def test_signin_stats_prints_counts_only(client, outbox, capsys, monkeypatch):
     assert "@" not in out and outbox.codes_to(email)[0] not in out and good not in out and ghost not in out
     with pytest.raises(SystemExit):
         admin.main(["signin-stats", "--tenant", "no_such_tenant"])
+
+
+# ── add-user (M6-D3) ────────────────────────────────────────────────────────
+
+
+def test_add_user_enforces_the_tenants_domains_and_the_new_person_can_sign_in(client, outbox, capsys):
+    new = "new.starter@brindlewood.example"
+    try:
+        with pytest.raises(SystemExit, match="none set"):
+            admin.main(["add-user", "--tenant", "brindlewood", "--email", new, "--name", "New Starter"])
+        admin.main(["set-email-domains", "--tenant", "brindlewood", "brindlewood.example"])
+        for bad in ("someone@gmail.example", "new.starter@brindlewood.example.evil", "not-an-email"):
+            with pytest.raises(SystemExit):
+                admin.main(["add-user", "--tenant", "brindlewood", "--email", bad, "--name", "X"])
+        with pytest.raises(SystemExit, match="already belongs"):
+            admin.main(["add-user", "--tenant", "brindlewood", "--email", email_of("ada"), "--name", "X"])
+        with pytest.raises(SystemExit, match="no such scope"):
+            admin.main(["add-user", "--tenant", "brindlewood", "--email", new, "--name", "X", "--scopes", "nope"])
+        admin.main(["add-user", "--tenant", "brindlewood", "--email", "New.Starter@Brindlewood.example",
+                    "--name", "New Starter"])
+        assert "added new-starter@brindlewood, member of 1 scope(s)" in capsys.readouterr().out
+        challenge = start(client, new).json()["challenge"]
+        pair = verify(client, challenge, outbox.codes_to(new)[0]).json()
+        me = client.get("/launcher/me", headers={"Authorization": f"Bearer {pair['access_token']}"}).json()
+        assert me["user"]["id"] == "new-starter" and [b["id"] for b in me["brains"]] == ["company-wide"]
+    finally:
+        with _control() as c:
+            c.execute("DELETE FROM identities WHERE email = %s", (new,))
+            c.execute("UPDATE tenants SET email_domains = '{}' WHERE id = 'brindlewood'")
+        with admin_tenant_conn("brindlewood", vector=False) as t:
+            t.execute("DELETE FROM memberships WHERE user_id = 'new-starter'")
+            t.execute("DELETE FROM users WHERE id = 'new-starter'")

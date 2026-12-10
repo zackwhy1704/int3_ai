@@ -503,3 +503,7 @@ BEGIN
     RETURN n;
 END $$;
 REVOKE EXECUTE ON FUNCTION expire_signin(int) FROM PUBLIC;
+
+-- v10 (M6-D3): the email domains a tenant has shown it owns; `add-user` refuses an email outside them (catches
+-- typos, and Microsoft sign-in, phase C, reuses the list). Empty = add-user refuses everything.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS email_domains text[] NOT NULL DEFAULT '{}';
