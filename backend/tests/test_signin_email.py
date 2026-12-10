@@ -1,0 +1,369 @@
+"""M6 launcher sign-in by email one-time code (app/launcher/signin.py, docs/M6_SIGNIN_DESIGN.md §2, §7).
+
+Most tests capture the outgoing mail with a recording sender (TestClient runs the background send before it
+returns); test_a_code_really_sent_through_smtp_signs_in reads it from the local fake (Mailpit) instead.
+Synthetic fixture users only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+
+import pytest
+
+from app import config, mail
+from app.launcher import admin, signin, tokens
+from app.tenants.admin import admin_conn, admin_tenant_conn
+
+from .test_mail import mailpit_messages_to, mailpit_text
+
+START, VERIFY = "/launcher/auth/email/start", "/launcher/auth/email/verify"
+UNKNOWN = "nobody-here@brindlewood.example"
+
+
+class Outbox:
+    def __init__(self):
+        self.sent: list[tuple[str, str]] = []
+
+    def send(self, to, subject, text, html):
+        self.sent.append((to, re.search(r"\b(\d{6})\b", text).group(1)))
+
+    def codes_to(self, to):
+        return [c for t, c in self.sent if t == to]
+
+
+def _control():
+    return admin_conn(config.CONTROL_DB)
+
+
+def email_of(user: str, tenant: str = "brindlewood") -> str:
+    with _control() as c:
+        return c.execute("SELECT email FROM identities WHERE tenant_id = %s AND user_id = %s",
+                         (tenant, user)).fetchone()["email"]
+
+
+@pytest.fixture
+def outbox(client, monkeypatch):
+    """A clean slate: no challenges or audit, the fixture users' devices signed out, default methods; mail
+    recorded instead of sent."""
+    with _control() as c:
+        c.execute("DELETE FROM signin_challenges")
+        c.execute("DELETE FROM signin_audit")
+        c.execute("UPDATE launcher_devices SET revoked_at = now() WHERE tenant_id = 'brindlewood'"
+                  " AND revoked_at IS NULL")
+        c.execute("UPDATE tenants SET signin_methods = '{invite,email_code}', cancelled_at = NULL"
+                  " WHERE id IN ('brindlewood', 'hollowmere')")
+    box = Outbox()
+    monkeypatch.setattr(mail, "mailer", lambda: box)
+    monkeypatch.setattr(config, "SIGNIN_SEND_RETRY_SECONDS", (0, 0, 0))
+    yield box
+    with _control() as c:
+        c.execute("UPDATE tenants SET signin_methods = '{invite,email_code}', cancelled_at = NULL"
+                  " WHERE id IN ('brindlewood', 'hollowmere')")
+    with admin_tenant_conn("brindlewood", vector=False) as t:
+        t.execute("UPDATE users SET active = true WHERE id IN ('ada', 'marcus', 'priya')")
+
+
+def start(client, email):
+    r = client.post(START, json={"email": email, "label": "pc", "platform": "windows"})
+    return r
+
+
+def verify(client, challenge, code, label="test pc"):
+    return client.post(VERIFY, json={"challenge": challenge, "code": code, "label": label, "platform": "windows"})
+
+
+def _age_challenges(email, seconds):
+    """Move this email's challenges back in time (to pass the 60 s gap without waiting)."""
+    with _control() as c:
+        c.execute("UPDATE signin_challenges SET created_at = created_at - make_interval(secs => %s)"
+                  " WHERE email_key = %s", (seconds, signin.email_key(email)))
+
+
+def _events(email=None):
+    with _control() as c:
+        if email is None:
+            rows = c.execute("SELECT event FROM signin_audit ORDER BY id").fetchall()
+        else:
+            rows = c.execute("SELECT event FROM signin_audit WHERE email_key = %s ORDER BY id",
+                             (signin.email_key(email),)).fetchall()
+    return [r["event"] for r in rows]
+
+
+# ── the happy path ──────────────────────────────────────────────────────────
+
+
+def test_known_email_code_signs_in_and_the_device_is_an_ordinary_one(client, outbox):
+    email = email_of("ada")
+    r = start(client, email)
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"challenge", "expires_in", "resend_after"}
+    assert body["expires_in"] == 600 and body["resend_after"] == 60
+    [code] = outbox.codes_to(email)
+    v = verify(client, body["challenge"], code)
+    assert v.status_code == 200, v.text
+    pair = v.json()
+    assert {"device_id", "access_token", "refresh_token"} <= set(pair)
+    auth = {"Authorization": f"Bearer {pair['access_token']}"}
+    assert client.get("/launcher/me", headers=auth).json()["user"]["id"] == "ada"
+    devices = client.get("/launcher/devices", headers=auth).json()
+    assert [d["current"] for d in devices if d["id"] == pair["device_id"]] == [True]
+    with _control() as c:
+        assert c.execute("SELECT method FROM launcher_devices WHERE id = %s",
+                         (pair["device_id"],)).fetchone()["method"] == "email_code"
+    assert _events(email) == ["start", "sent", "verified"]
+    assert client.post("/launcher/auth/revoke", headers=auth).status_code == 200
+    assert client.get("/launcher/me", headers=auth).status_code == 401
+
+
+def test_a_code_really_sent_through_smtp_signs_in(client, outbox, monkeypatch):
+    """The real SMTP sender to the local fake (Mailpit): the code is read back from Mailpit's API."""
+    monkeypatch.setattr(mail, "mailer", _real_mailer)
+    email = email_of("marcus")
+    before = {m["ID"] for m in mailpit_messages_to(email)}
+    challenge = start(client, email).json()["challenge"]
+    new = [m for m in mailpit_messages_to(email) if m["ID"] not in before]
+    assert len(new) == 1 and new[0]["Subject"] == "Your int3 sign-in code"
+    code = re.search(r"\b(\d{6})\b", mailpit_text(new[0]["ID"])).group(1)
+    assert verify(client, challenge, code).status_code == 200
+
+
+def _real_mailer():
+    return mail.SmtpMailer(config.MAIL_SMTP_HOST, config.MAIL_SMTP_PORT, config.MAIL_SMTP_USER,
+                           config.MAIL_SMTP_PASSWORD, config.MAIL_FROM, config.MAIL_SMTP_TLS)
+
+
+# ── never revealing whether an email exists ─────────────────────────────────
+
+
+def _shape(r):
+    b = r.json()
+    return r.status_code, tuple(sorted(b)), b.get("expires_in"), b.get("resend_after"), len(b.get("challenge", "")), \
+        r.headers.get("content-type"), len(r.content)
+
+
+def test_start_answers_every_email_the_same_and_sends_only_to_a_live_user(client, outbox):
+    known = email_of("ada")
+    inactive = email_of("marcus")
+    with admin_tenant_conn("brindlewood", vector=False) as t:
+        t.execute("UPDATE users SET active = false WHERE id = 'marcus'")
+    cancelled = email_of("alex", "hollowmere")
+    off = email_of("priya")
+    with _control() as c:
+        c.execute("UPDATE tenants SET cancelled_at = now() WHERE id = 'hollowmere'")
+    shapes = {}
+    for label, email in (("known", known), ("unknown", UNKNOWN), ("inactive", inactive),
+                         ("cancelled", cancelled), ("garbage", "not an email at all")):
+        shapes[label] = _shape(start(client, email))
+    with _control() as c:  # a tenant with email codes off: priya's
+        c.execute("UPDATE tenants SET signin_methods = '{invite}' WHERE id = 'brindlewood'")
+    shapes["codes_off"] = _shape(start(client, off))
+    assert len(set(shapes.values())) == 1, shapes
+    assert [to for to, _ in outbox.sent] == [known]
+
+
+def test_verify_on_an_unknown_emails_challenge_matches_a_real_wrong_code(client, outbox):
+    real = start(client, email_of("ada")).json()["challenge"]
+    ghost = start(client, UNKNOWN).json()["challenge"]
+    for n in (4, 3):
+        a, b = verify(client, real, "000000"), verify(client, ghost, "000000")
+        assert a.status_code == b.status_code == 401
+        assert a.json() == b.json() == {"error": "code_wrong_or_expired", "attempts_left": n}
+
+
+# ── codes ───────────────────────────────────────────────────────────────────
+
+
+def test_five_wrong_codes_kill_the_challenge_even_for_the_right_code_after(client, outbox):
+    email = email_of("ada")
+    challenge = start(client, email).json()["challenge"]
+    [code] = outbox.codes_to(email)
+    wrong = "111111" if code != "111111" else "222222"
+    assert [verify(client, challenge, wrong).json()["attempts_left"] for _ in range(5)] == [4, 3, 2, 1, 0]
+    r = verify(client, challenge, code)
+    assert r.status_code == 401 and r.json() == {"error": "code_wrong_or_expired", "attempts_left": 0}
+    assert _events(email).count("dead") == 1
+
+
+def test_an_expired_code_is_refused(client, outbox):
+    email = email_of("ada")
+    challenge = start(client, email).json()["challenge"]
+    with _control() as c:
+        c.execute("UPDATE signin_challenges SET expires_at = now() - interval '1 second' WHERE id = %s", (challenge,))
+    assert verify(client, challenge, outbox.codes_to(email)[0]).status_code == 401
+
+
+def test_a_code_works_once(client, outbox):
+    email = email_of("ada")
+    challenge = start(client, email).json()["challenge"]
+    code = outbox.codes_to(email)[0]
+    assert verify(client, challenge, code).status_code == 200
+    r = verify(client, challenge, code)
+    assert r.status_code == 401 and r.json()["attempts_left"] == 0
+
+
+def test_only_the_newest_code_of_an_email_works(client, outbox):
+    email = email_of("ada")
+    first = start(client, email).json()["challenge"]
+    _age_challenges(email, 61)
+    second = start(client, email).json()["challenge"]
+    old, new = outbox.codes_to(email)
+    assert verify(client, first, old).status_code == 401
+    assert verify(client, second, new).status_code == 200
+
+
+def test_a_code_is_bound_to_its_own_challenge(client, outbox):
+    """ada's (right) code presented on marcus's live challenge is refused; marcus's own code still works."""
+    a = start(client, email_of("ada")).json()["challenge"]
+    m = start(client, email_of("marcus")).json()["challenge"]
+    ada_code = outbox.codes_to(email_of("ada"))[0]
+    marcus_code = outbox.codes_to(email_of("marcus"))[0]
+    if ada_code == marcus_code:
+        pytest.skip("the two random codes collided (1 in 10^6)")
+    r = verify(client, m, ada_code)
+    assert r.status_code == 401 and r.json()["attempts_left"] == 4
+    assert verify(client, m, marcus_code).status_code == 200
+    assert verify(client, a, ada_code).status_code == 200
+
+
+def test_codes_are_stored_as_a_keyed_mac_not_a_plain_hash(client, outbox):
+    email = email_of("ada")
+    challenge = start(client, email).json()["challenge"]
+    code = outbox.codes_to(email)[0]
+    with _control() as c:
+        row = c.execute("SELECT * FROM signin_challenges WHERE id = %s", (challenge,)).fetchone()
+    plain = {hashlib.sha256(v.encode()).hexdigest() for v in (code, challenge + code, f"{challenge}:{code}")}
+    assert row["code_mac"] not in plain and code not in str(row.values())
+    assert email not in str(row.values()) and row["email_key"] != hashlib.sha256(email.encode()).hexdigest()
+
+
+# ── limits and lockout ──────────────────────────────────────────────────────
+
+
+def test_per_email_send_limits_answer_the_same_but_send_nothing(client, outbox, monkeypatch):
+    email = email_of("ada")
+    first = start(client, email)
+    again = start(client, email)  # inside 60 s
+    assert _shape(first) == _shape(again)
+    assert len(outbox.codes_to(email)) == 1
+    assert verify(client, first.json()["challenge"], outbox.codes_to(email)[0]).status_code == 200, \
+        "a limited resend must not kill the code already sent"
+    monkeypatch.setattr(config, "SIGNIN_EMAIL_GAP_SECONDS", 0)
+    for _ in range(6):
+        start(client, email)
+    assert len(outbox.codes_to(email)) == config.SIGNIN_EMAIL_PER_HOUR
+    with _control() as c:
+        details = [r["detail"] for r in c.execute("SELECT detail FROM signin_audit WHERE event = 'rate_limited'")]
+    assert "email_gap" in details and "email_hour" in details
+
+
+def test_per_ip_limits_are_429(client, outbox, monkeypatch):
+    monkeypatch.setattr(config, "SIGNIN_IP_START_PER_HOUR", 3)
+    monkeypatch.setattr(config, "SIGNIN_IP_VERIFY_PER_HOUR", 2)
+    codes = [start(client, UNKNOWN).status_code for _ in range(4)]
+    assert codes == [200, 200, 200, 429]
+    assert start(client, UNKNOWN).json() == {"error": "rate_limited"}
+    with _control() as c:
+        challenge = str(c.execute("SELECT id FROM signin_challenges LIMIT 1").fetchone()["id"])
+    assert [verify(client, challenge, "000000").status_code for _ in range(3)] == [401, 401, 429]
+
+
+def test_the_global_circuit_breaker_stops_sending(client, outbox, monkeypatch, caplog):
+    monkeypatch.setattr(config, "SIGNIN_GLOBAL_SEND_PER_HOUR", 1)
+    start(client, email_of("ada"))
+    with caplog.at_level(logging.ERROR, logger="launcher.signin"):
+        r = start(client, email_of("marcus"))
+    assert r.status_code == 200 and [to for to, _ in outbox.sent] == [email_of("ada")]
+    assert "circuit breaker open" in caplog.text
+
+
+def _kill_one(client, outbox, email):
+    challenge = start(client, email).json()["challenge"]
+    _age_challenges(email, 3600 * 3)  # past the gap and the hourly limit
+    for _ in range(5):
+        verify(client, challenge, "999999" if outbox.codes_to(email)[-1] != "999999" else "888888")
+
+
+def test_three_dead_codes_lock_new_sign_ins_silently_until_unlocked(client, outbox, caplog, capsys):
+    email = email_of("ada")
+    with caplog.at_level(logging.ERROR, logger="launcher.signin"):
+        for _ in range(3):
+            _kill_one(client, outbox, email)
+    assert _events(email).count("locked") == 1 and "sign-in lockout" in caplog.text
+    sent = len(outbox.sent)
+    r = start(client, email)
+    assert r.status_code == 200 and len(outbox.sent) == sent  # same answer, nothing sent
+    admin.main(["signin-unlock", "--email", email])
+    assert "lockout lifted" in capsys.readouterr().out
+    challenge = start(client, email).json()["challenge"]
+    assert len(outbox.sent) == sent + 1
+    assert verify(client, challenge, outbox.codes_to(email)[-1]).status_code == 200
+
+
+def test_the_device_cap_refuses_a_sixth_device(client, outbox, monkeypatch):
+    monkeypatch.setattr(config, "SIGNIN_MAX_DEVICES", 1)
+    email = email_of("ada")
+    assert verify(client, start(client, email).json()["challenge"], outbox.codes_to(email)[-1]).status_code == 200
+    _age_challenges(email, 61)
+    r = verify(client, start(client, email).json()["challenge"], outbox.codes_to(email)[-1])
+    assert r.status_code == 409 and r.json()["error"] == "too_many_devices"
+
+
+# ── leavers, gating ─────────────────────────────────────────────────────────
+
+
+def test_a_deactivated_user_gets_no_code_and_an_issued_code_stops_working(client, outbox):
+    email = email_of("ada")
+    challenge = start(client, email).json()["challenge"]
+    code = outbox.codes_to(email)[0]
+    with admin_tenant_conn("brindlewood", vector=False) as t:
+        t.execute("UPDATE users SET active = false WHERE id = 'ada'")
+    r = verify(client, challenge, code)
+    assert r.status_code == 401 and r.json() == {"error": "code_wrong_or_expired", "attempts_left": 4}
+    _age_challenges(email, 61)
+    start(client, email)
+    assert len(outbox.codes_to(email)) == 1
+
+
+def test_turning_invites_off_refuses_and_expires_them_but_keeps_devices(client, outbox, capsys):
+    with _control() as c:
+        unused = tokens.mint_invite(c, "brindlewood", "priya", 1, "test")
+        used = tokens.mint_invite(c, "brindlewood", "priya", 1, "test")
+    pair = client.post("/launcher/auth/invite", json={"invite": used, "label": "pc", "platform": "windows"}).json()
+    admin.main(["set-signin-methods", "--tenant", "brindlewood", "email_code"])
+    assert "unused invite(s) expired" in capsys.readouterr().out
+    with _control() as c:
+        assert c.execute("SELECT count(*) AS n FROM launcher_invites WHERE tenant_id = 'brindlewood'"
+                         " AND used_at IS NULL AND expires_at > now()").fetchone()["n"] == 0
+    with _control() as c:
+        fresh = tokens.mint_invite(c, "brindlewood", "priya", 1, "test")
+    for code in (unused, fresh):
+        r = client.post("/launcher/auth/invite", json={"invite": code, "label": "pc", "platform": "windows"})
+        assert r.status_code == 401
+    me = client.get("/launcher/me", headers={"Authorization": f"Bearer {pair['access_token']}"})
+    assert me.status_code == 200
+    with pytest.raises(SystemExit):
+        admin.main(["set-signin-methods", "--tenant", "brindlewood", "microsoft"])
+
+
+# ── logs and audit ──────────────────────────────────────────────────────────
+
+
+def test_no_email_code_or_challenge_id_in_logs_or_audit(client, outbox, caplog):
+    email = email_of("ada")
+    with caplog.at_level(logging.DEBUG):
+        a = start(client, email).json()["challenge"]
+        g = start(client, UNKNOWN).json()["challenge"]
+        code = outbox.codes_to(email)[0]
+        verify(client, g, "123456")
+        verify(client, a, code)
+    text = caplog.text + " ".join(str(r.args) for r in caplog.records)
+    for secret in (email, UNKNOWN, code, a, g):
+        assert secret not in text
+    with _control() as c:
+        rows = c.execute("SELECT * FROM signin_audit").fetchall()
+    dump = str(rows)
+    assert rows and "@" not in dump and code not in dump and a not in dump and g not in dump

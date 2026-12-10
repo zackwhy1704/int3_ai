@@ -15,6 +15,8 @@ container), never from the API process.
     python -m app.launcher.admin ingest-sources [--tenant brindlewood]
     python -m app.launcher.admin ingest-expire
     python -m app.launcher.admin ingest-stats --tenant brindlewood [--days 7]
+    python -m app.launcher.admin set-signin-methods --tenant brindlewood invite,email_code
+    python -m app.launcher.admin signin-unlock --email someone@brindlewood.example
 
 M5 ingestion (docs/M5_M365_INGEST_DESIGN.md). `ingest-add-source` creates a forwarding source that feeds one
 scope: a random address tag (the int3 forwarding address is <mailbox>+<tag>@<domain>) and the source's
@@ -42,6 +44,11 @@ mode (Hermes on each user's PC, docs/LOCAL_MODE_DESIGN.md); switching to hosted 
 at once (tokens.resolve_brain). `set-credential-sources` sets which kinds of AI model credential the
 company's local Hermes may use (local_policy.CREDENTIAL_SOURCES). Both refuse to run until the control
 database is at the current version (`python -m app.tenants.admin migrate`).
+
+M6 sign-in (docs/M6_SIGNIN_DESIGN.md). `set-signin-methods` sets how the company's people may sign in to the
+launcher (invite, email_code; microsoft later). Taking `invite` away also expires the tenant's unused invites in
+the same transaction; signed-in devices stay signed in. `signin-unlock` lifts an email's sign-in lockout (3 dead
+codes in 24 h); it is audited.
 """
 
 import argparse
@@ -56,7 +63,7 @@ from .. import config, migrations
 from ..db import control_conn
 from ..ingest import store as ingest_store
 from ..tenants.admin import admin_conn, admin_tenant_conn
-from . import brain_auth, local_policy, memory, tokens
+from . import brain_auth, local_policy, memory, signin, tokens
 
 
 def _require_secure(url: str) -> str:
@@ -77,7 +84,8 @@ def _require_control_current(control) -> None:
 
 
 def _tenant(control, tenant_id: str) -> dict:
-    row = control.execute("SELECT id, launch_mode, cancelled_at, allowed_credential_sources FROM tenants"
+    row = control.execute("SELECT id, launch_mode, cancelled_at, allowed_credential_sources, signin_methods"
+                          " FROM tenants"
                           " WHERE id = %s", (tenant_id,)).fetchone()
     if row is None:
         raise SystemExit(f"no tenant {tenant_id}")
@@ -147,6 +155,18 @@ def _ingest_stats(control, tenant_id: str, days: int) -> list[str]:
     return out
 
 
+# `microsoft` is M6 phase C; not settable until it exists.
+SIGNIN_SETTABLE = ("invite", "email_code")
+
+
+def _signin_methods(text: str) -> list[str]:
+    got = [m.strip() for m in text.split(",") if m.strip()]
+    bad = [m for m in got if m not in SIGNIN_SETTABLE]
+    if bad or not got:
+        raise SystemExit(f"sign-in methods must be a non-empty subset of {','.join(SIGNIN_SETTABLE)}")
+    return [m for m in SIGNIN_SETTABLE if m in got]
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m app.launcher.admin")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -158,6 +178,11 @@ def main(argv: list[str] | None = None) -> None:
     # the link's origin and the code from the fragment (a fragment is never sent in an HTTP request,
     # so a browser or proxy that sees the link never logs the code).
     inv.add_argument("--server-url", default=os.environ.get("LAUNCHER_PUBLIC_URL", "http://127.0.0.1:8100"))
+    ssm = sub.add_parser("set-signin-methods")
+    ssm.add_argument("--tenant", required=True)
+    ssm.add_argument("methods", help="comma-separated: " + ",".join(SIGNIN_SETTABLE))
+    sul = sub.add_parser("signin-unlock")
+    sul.add_argument("--email", required=True)
     rev = sub.add_parser("revoke-user")
     rev.add_argument("--tenant", required=True)
     rev.add_argument("--user", required=True)
@@ -204,6 +229,10 @@ def main(argv: list[str] | None = None) -> None:
         out = ingest_store.expire(tids)
         print(f"ingest retention: {out['text_expired']} item text(s) expired, {out['meta_deleted']} old item"
               f" record(s) deleted, {out['audit_deleted']} audit row(s) deleted")
+        # M6 sign-in retention rides on the same daily timer: challenges after a day, audit after SIGNIN_AUDIT_DAYS.
+        with control_conn() as control:
+            n = control.execute("SELECT expire_signin(%s) AS n", (config.SIGNIN_AUDIT_DAYS,)).fetchone()["n"]
+        print(f"sign-in retention: {n} audit row(s) deleted")
         return
 
     if a.cmd == "purge-memories":
@@ -258,6 +287,24 @@ def main(argv: list[str] | None = None) -> None:
                       " them (remove them separately if the company will not switch back)")
             if a.mode == "hosted" and t["launch_mode"] == "local":
                 print("  local-mode brain tokens of this tenant stop working at once")
+        elif a.cmd == "set-signin-methods":
+            _require_control_current(control)
+            t = _tenant(control, a.tenant)
+            new = _signin_methods(a.methods)
+            with control.transaction():
+                control.execute("UPDATE tenants SET signin_methods = %s WHERE id = %s", (new, a.tenant))
+                expired = 0
+                if "invite" not in new:
+                    expired = control.execute(
+                        "UPDATE launcher_invites SET expires_at = now() WHERE tenant_id = %s AND used_at IS NULL"
+                        " AND expires_at > now()", (a.tenant,)).rowcount
+            print(f"tenant {a.tenant}: sign-in methods {','.join(t['signin_methods'])} -> {','.join(new)}")
+            if "invite" not in new:
+                print(f"  invites refused from now on; {expired} unused invite(s) expired; signed-in devices stay")
+        elif a.cmd == "signin-unlock":
+            _require_control_current(control)
+            was = signin.unlock(control, a.email, f"operator:{getpass.getuser()}")
+            print("sign-in lockout lifted" if was else "no active lockout for that email (recorded anyway)")
         elif a.cmd == "set-credential-sources":
             _require_control_current(control)
             t = _tenant(control, a.tenant)

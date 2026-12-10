@@ -85,8 +85,8 @@ def _issue_pair(control, device_id) -> dict:
 
 
 def redeem_invite(control, code: str, label: str, platform: str) -> dict | None:
-    """Consume an invite (atomically, only while its identity still exists and its tenant is not
-    cancelled) and open a device session. None for an unknown, used or expired invite, or one of a
+    """Consume an invite (atomically, only while its identity still exists, its tenant is not cancelled
+    and still allows invites, M6 signin_methods) and open a device session. None for an unknown, used or expired invite, or one of a
     cancelled tenant: the caller answers a generic 401."""
     if not code:
         return None
@@ -94,7 +94,7 @@ def redeem_invite(control, code: str, label: str, platform: str) -> dict | None:
         "UPDATE launcher_invites v SET used_at = now() FROM identities i, tenants tn"
         " WHERE v.token_hash = %s AND v.used_at IS NULL AND v.expires_at > now()"
         " AND i.tenant_id = v.tenant_id AND i.user_id = v.user_id"
-        " AND tn.id = v.tenant_id AND tn.cancelled_at IS NULL"
+        " AND tn.id = v.tenant_id AND tn.cancelled_at IS NULL AND 'invite' = ANY(tn.signin_methods)"
         " RETURNING v.tenant_id, v.user_id",
         (hash_token(code),),
     ).fetchone()

@@ -122,6 +122,10 @@ def init() -> None:
             GRANT USAGE ON SEQUENCE ingest_audit_id_seq TO {r};
             GRANT SELECT, INSERT, UPDATE, DELETE ON ingest_mail_failures TO {r};
             GRANT EXECUTE ON FUNCTION expire_ingest_audit(int) TO {r};
+            GRANT SELECT, INSERT, UPDATE ON signin_challenges TO {r};
+            GRANT SELECT, INSERT ON signin_audit TO {r};
+            GRANT USAGE ON SEQUENCE signin_audit_id_seq TO {r};
+            GRANT EXECUTE ON FUNCTION expire_signin(int) TO {r};
         """).format(r=sql.Identifier(config.CONTROL_ROLE))
         )
         # key_writer OWNS the SECURITY DEFINER key functions (consume_key_link,

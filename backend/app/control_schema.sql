@@ -449,3 +449,57 @@ REVOKE EXECUTE ON FUNCTION expire_ingest_audit(int) FROM PUBLIC;
 -- v10 (M6, docs/M6_SIGNIN_DESIGN.md): how each device signed in (tokens.open_device_session).
 ALTER TABLE launcher_devices ADD COLUMN IF NOT EXISTS method text NOT NULL DEFAULT 'invite'
     CHECK (method IN ('invite', 'email_code', 'microsoft'));
+
+-- v10 (M6): which sign-in methods a tenant's users may use (an edge allows a route, the tenant decides).
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS signin_methods text[] NOT NULL DEFAULT '{invite,email_code}';
+
+-- v10 (M6): one row per `email/start`, for ANY typed email (an unknown one included: enumeration-safe).
+-- Never the email, the code or the client IP in plaintext: keyed HMACs (app/launcher/signin.py). tenant_id and
+-- user_id are set only when a code was really sent, which is the only way a verify can succeed.
+CREATE TABLE IF NOT EXISTS signin_challenges (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    email_key   text NOT NULL,
+    ip_key      text NOT NULL,
+    tenant_id   text,
+    user_id     text,
+    code_mac    text NOT NULL,
+    attempts    int NOT NULL DEFAULT 0,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    expires_at  timestamptz NOT NULL,
+    consumed_at timestamptz,
+    dead_at     timestamptz
+);
+CREATE INDEX IF NOT EXISTS signin_challenges_email ON signin_challenges(email_key, created_at);
+CREATE INDEX IF NOT EXISTS signin_challenges_ip ON signin_challenges(ip_key, created_at);
+
+-- v10 (M6): sign-in audit, counts and categories only: never the email, the code or the challenge id.
+CREATE TABLE IF NOT EXISTS signin_audit (
+    id        bigserial PRIMARY KEY,
+    at        timestamptz NOT NULL DEFAULT now(),
+    method    text NOT NULL,
+    event     text NOT NULL CHECK (event IN (
+                  'start', 'sent', 'send_failed', 'bounced', 'verified', 'wrong_code', 'dead', 'locked',
+                  'rate_limited', 'unlocked', 'too_many_devices')),
+    tenant_id text,
+    user_id   text,
+    email_key text,
+    ip_key    text,
+    device_id uuid,
+    detail    text
+);
+CREATE INDEX IF NOT EXISTS signin_audit_email ON signin_audit(email_key, event, at);
+CREATE INDEX IF NOT EXISTS signin_audit_ip ON signin_audit(ip_key, event, at);
+CREATE INDEX IF NOT EXISTS signin_audit_at ON signin_audit(at);
+
+-- v10 (M6): retention (M6-D11) without DELETE grants for the runtime role: challenges older than a day, audit
+-- rows older than p_days (never fewer than 30). Returns the audit rows deleted.
+CREATE OR REPLACE FUNCTION expire_signin(p_days int) RETURNS int
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE n int;
+BEGIN
+    DELETE FROM signin_challenges WHERE created_at < now() - interval '1 day';
+    DELETE FROM signin_audit WHERE at < now() - make_interval(days => greatest(p_days, 30));
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END $$;
+REVOKE EXECUTE ON FUNCTION expire_signin(int) FROM PUBLIC;

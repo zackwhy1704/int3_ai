@@ -6,6 +6,7 @@ launcher never calls the brain's content routes.
 
 Auth:
   /launcher/auth/invite, /launcher/auth/refresh   public (the credential is in the body)
+  /launcher/auth/email/start, .../email/verify    public, rate-limited (M6: email one-time code)
   /launcher/introspect                            the backend's ingress (its own secret)
   everything else                                 a launcher access token (Bearer)
 
@@ -23,14 +24,15 @@ import secrets
 import uuid
 from collections.abc import Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .. import config
 from ..auth.principal import Principal, _bearer, _principal_for, _tenant_name
 from ..db import control_conn, tenant_conn
 from ..ingest import review
-from . import local_policy, memory, tokens
+from . import local_policy, memory, signin, tokens
 from .brain_auth import brain_principal, record_for
 
 log = logging.getLogger("launcher")
@@ -98,6 +100,63 @@ def redeem_invite(body: InviteRedeem) -> dict:
     if session is None:
         raise HTTPException(401, "invite is invalid, used or expired")
     return session
+
+
+# M6: sign-in by email one-time code (app/launcher/signin.py, docs/M6_SIGNIN_DESIGN.md).
+
+
+class EmailStart(BaseModel):
+    email: str = Field(min_length=1, max_length=254)
+    # accepted for symmetry with verify; the device is only created at verify
+    label: str | None = Field(default=None, max_length=64)
+    platform: str | None = Field(default=None, pattern="^(windows|macos)$")
+
+
+class EmailVerify(BaseModel):
+    challenge: str = Field(max_length=64)
+    code: str = Field(max_length=16)
+    label: str = Field(min_length=1, max_length=64)
+    platform: str = Field(pattern="^(windows|macos)$")
+
+
+_RATE_LIMITED = JSONResponse({"error": "rate_limited"}, status_code=429)
+
+
+def client_ip(request: Request) -> str | None:
+    """The caller's address for the per-IP limits; None = the one shared bucket (no trusted edge header)."""
+    return None
+
+
+@router.post("/auth/email/start")
+def email_start(body: EmailStart, request: Request, background: BackgroundTasks):
+    """ALWAYS the same 200 for every email (known, unknown, inactive, cancelled, email codes off). The code
+    is sent, if at all, by a background task after this response has gone."""
+    try:
+        with control_conn() as control:
+            challenge, code = signin.start(control, body.email, client_ip(request))
+    except signin.RateLimited:
+        return _RATE_LIMITED
+    background.add_task(signin.deliver, challenge, body.email, code)
+    return {"challenge": challenge, "expires_in": signin.expires_in(),
+            "resend_after": config.SIGNIN_EMAIL_GAP_SECONDS}
+
+
+@router.post("/auth/email/verify")
+def email_verify(body: EmailVerify, request: Request):
+    """Tokens (as /auth/invite), or ONE generic 401 for every failure: wrong, expired, used, dead, an unknown
+    email's challenge, a deactivated user, a tenant with email codes off."""
+    try:
+        with control_conn() as control:
+            out = signin.verify(control, body.challenge, body.code, client_ip(request),
+                                body.label.strip(), body.platform)
+    except signin.RateLimited:
+        return _RATE_LIMITED
+    except signin.TooManyDevices:
+        return JSONResponse({"error": "too_many_devices", "max": config.SIGNIN_MAX_DEVICES}, status_code=409)
+    if "session" in out:
+        return out["session"]
+    return JSONResponse({"error": "code_wrong_or_expired", "attempts_left": out["attempts_left"]},
+                        status_code=401)
 
 
 class Refresh(BaseModel):

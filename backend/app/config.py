@@ -100,3 +100,18 @@ MAIL_SMTP_USER = os.environ.get("MAIL_SMTP_USER", "")
 MAIL_SMTP_PASSWORD = os.environ.get("MAIL_SMTP_PASSWORD", "")
 MAIL_SMTP_TLS = os.environ.get("MAIL_SMTP_TLS", "starttls")
 MAIL_FROM = os.environ.get("MAIL_FROM", "")
+
+# M6 email-code sign-in (docs/M6_SIGNIN_DESIGN.md §2, decided M6-D4/D6/D11).
+SIGNIN_CODE_MINUTES = 10
+SIGNIN_MAX_ATTEMPTS = 5                 # per code; the 5th wrong one kills it
+SIGNIN_EMAIL_GAP_SECONDS = 60           # codes sent per email: 1 per 60 s ...
+SIGNIN_EMAIL_PER_HOUR = 5               # ... 5 per hour ...
+SIGNIN_EMAIL_PER_DAY = 10               # ... 10 per day (past a limit: same 200, nothing sent)
+SIGNIN_IP_START_PER_HOUR = int(os.environ.get("SIGNIN_IP_START_PER_HOUR", "20"))
+SIGNIN_IP_VERIFY_PER_HOUR = int(os.environ.get("SIGNIN_IP_VERIFY_PER_HOUR", "60"))
+SIGNIN_GLOBAL_SEND_PER_HOUR = int(os.environ.get("SIGNIN_GLOBAL_SEND_PER_HOUR", "500"))  # circuit breaker
+SIGNIN_LOCK_AFTER_DEAD = 3              # dead codes for one email within SIGNIN_LOCK_HOURS ...
+SIGNIN_LOCK_HOURS = 24                  # ... lock new sign-ins for that email this long
+SIGNIN_MAX_DEVICES = 5                  # active launcher devices per user (email-code sign-in)
+SIGNIN_AUDIT_DAYS = int(os.environ.get("SIGNIN_AUDIT_DAYS", "365"))
+SIGNIN_SEND_RETRY_SECONDS = (2, 8, 20)  # a failed send is retried after these pauses (~30 s), then audited
