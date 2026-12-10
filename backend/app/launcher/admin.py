@@ -1,7 +1,7 @@
 """Operator commands for the launcher. Run with Postgres superuser credentials (tools/init
 container), never from the API process.
 
-    python -m app.launcher.admin invite --tenant brindlewood --user priya [--ttl-hours 72 | --no-expiry]
+    python -m app.launcher.admin invite --tenant brindlewood --user priya [--ttl-hours 72]
     python -m app.launcher.admin revoke-user --tenant brindlewood --user priya
     python -m app.launcher.admin record-build --platform windows --package-version <observed> --release v0.22.6
     python -m app.launcher.admin cancel-tenant --tenant brindlewood
@@ -26,8 +26,7 @@ revokes the tenant's sources, withdraws pending proposals that came from items a
 item at once.
 
 `invite` prints a single-use invite LINK (<server>/invite#<code>) to deliver out of band (e.g.
-WhatsApp). It expires after --ttl-hours (at most LAUNCHER_INVITE_MAX_HOURS); `--no-expiry` is an explicit
-opt-in for an invite that never expires (still single-use). `revoke-user` ends unused invites and
+WhatsApp). It expires after --ttl-hours (at most LAUNCHER_INVITE_MAX_HOURS). `revoke-user` ends unused invites and
 every launcher device of that user (offboarding, lost laptop when they cannot do it themselves).
 `record-build` records an OBSERVED official Hermes Desktop package version (the launcher shows it;
 MSIX versions cannot be derived from the tag) against a release in hermes_compat, so the launcher
@@ -154,10 +153,7 @@ def main(argv: list[str] | None = None) -> None:
     inv = sub.add_parser("invite")
     inv.add_argument("--tenant", required=True)
     inv.add_argument("--user", required=True)
-    inv_ttl = inv.add_mutually_exclusive_group()
-    inv_ttl.add_argument("--ttl-hours", type=float, default=72.0)
-    inv_ttl.add_argument("--no-expiry", action="store_true",
-                         help="the invite never expires (still single-use; revoke-user or cancel-tenant ends it)")
+    inv.add_argument("--ttl-hours", type=float, default=72.0)
     # The invite is delivered as a LINK: <server>/invite#<code>. The launcher takes the server from
     # the link's origin and the code from the fragment (a fragment is never sent in an HTTP request,
     # so a browser or proxy that sees the link never logs the code).
@@ -225,14 +221,12 @@ def main(argv: list[str] | None = None) -> None:
             server_url = _require_secure(a.server_url)
             try:
                 code = tokens.mint_invite(
-                    control, a.tenant, a.user, None if a.no_expiry else a.ttl_hours,
-                    f"operator:{getpass.getuser()}"
+                    control, a.tenant, a.user, a.ttl_hours, f"operator:{getpass.getuser()}"
                 )
             except ValueError as e:
                 raise SystemExit(str(e)) from None
-            life = ("never expires; revoke-user ends it" if a.no_expiry
-                    else f"expires in {min(a.ttl_hours, config.LAUNCHER_INVITE_MAX_HOURS):g}h")
-            print(f"single-use launcher invite for {a.user}@{a.tenant} ({life}):")
+            print(f"single-use launcher invite for {a.user}@{a.tenant}"
+                  f" (expires in {min(a.ttl_hours, config.LAUNCHER_INVITE_MAX_HOURS):g}h):")
             print(f"  {server_url.rstrip('/')}/invite#{code}")
         elif a.cmd == "record-build":
             if not all(part.isdigit() for part in a.package_version.split(".")):
@@ -380,7 +374,7 @@ def main(argv: list[str] | None = None) -> None:
             ).fetchall()
             for d in devices:
                 tokens.revoke_device(control, d["id"])
-            # an unused invite (one that never expires included) must not outlive the revocation
+            # an unused invite must not outlive the revocation
             invites = control.execute(
                 "UPDATE launcher_invites SET expires_at = now() WHERE tenant_id = %s AND user_id = %s"
                 " AND used_at IS NULL AND expires_at > now()", (a.tenant, a.user)).rowcount

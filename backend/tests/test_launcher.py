@@ -87,45 +87,32 @@ def test_expired_and_unknown_invites_are_refused(client):
         assert r.status_code == 401
 
 
-def _expires(code: str):
+def _capped(code: str) -> bool:
     with admin_conn(config.CONTROL_DB) as c:
-        return c.execute("SELECT expires_at = 'infinity' AS forever, expires_at <= now() + make_interval(hours => %s)"
-                         " AS capped FROM launcher_invites WHERE token_hash = %s",
-                         (config.LAUNCHER_INVITE_MAX_HOURS, tokens.hash_token(code))).fetchone()
+        return c.execute("SELECT expires_at <= now() + make_interval(hours => %s) AS capped"
+                         " FROM launcher_invites WHERE token_hash = %s",
+                         (config.LAUNCHER_INVITE_MAX_HOURS, tokens.hash_token(code))).fetchone()["capped"]
 
 
 def test_an_ordinary_invite_is_still_capped(client):
-    assert _expires(_invite("priya", ttl_hours=100_000)) == {"forever": False, "capped": True}
+    assert _capped(_invite("priya", ttl_hours=100_000))
 
 
-def test_a_no_expiry_invite_never_expires_but_is_still_single_use(client):
-    """--no-expiry (ttl None) is an explicit operator opt-in: stored as 'infinity', redeemable once."""
-    with admin_conn(config.CONTROL_DB) as c:
-        code = tokens.mint_invite(c, "brindlewood", "priya", None, "test")
-    assert _expires(code) == {"forever": True, "capped": False}
-    body = {"invite": code, "label": "laptop", "platform": "windows"}
-    assert client.post("/launcher/auth/invite", json=body).status_code == 200
-    assert client.post("/launcher/auth/invite", json=body).status_code == 401
+def test_there_is_no_never_expiring_invite(client):
+    from app.launcher import admin
+    with pytest.raises(SystemExit):
+        admin.main(["invite", "--tenant", "brindlewood", "--user", "ada", "--no-expiry"])
 
 
-def test_revoke_user_also_ends_an_unused_no_expiry_invite(client, capsys):
+def test_revoke_user_also_ends_an_unused_invite(client, capsys):
     from app.launcher import admin
     with admin_conn(config.CONTROL_DB) as c:
-        code = tokens.mint_invite(c, "brindlewood", "marcus", None, "test")
+        code = tokens.mint_invite(c, "brindlewood", "marcus", 1, "test")
     admin.main(["revoke-user", "--tenant", "brindlewood", "--user", "marcus"])
     out = capsys.readouterr().out
     assert "unused invite(s) for marcus@brindlewood" in out and " 0 unused" not in out
     r = client.post("/launcher/auth/invite", json={"invite": code, "label": "laptop", "platform": "windows"})
     assert r.status_code == 401
-
-
-def test_the_invite_command_takes_either_a_ttl_or_no_expiry(client, capsys):
-    from app.launcher import admin
-    admin.main(["invite", "--tenant", "brindlewood", "--user", "ada", "--no-expiry"])
-    out = capsys.readouterr().out
-    assert "(never expires; revoke-user ends it)" in out and "/invite#cb_inv_" in out
-    with pytest.raises(SystemExit):
-        admin.main(["invite", "--tenant", "brindlewood", "--user", "ada", "--no-expiry", "--ttl-hours", "5"])
 
 
 def test_invite_for_unknown_identity_cannot_be_minted(client):
