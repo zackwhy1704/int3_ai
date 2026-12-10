@@ -26,7 +26,7 @@ import socket
 import uuid
 from collections.abc import Iterator
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -149,15 +149,16 @@ def client_ip(request: Request) -> str | None:
 
 
 @router.post("/auth/email/start")
-def email_start(body: EmailStart, request: Request, background: BackgroundTasks):
+def email_start(body: EmailStart, request: Request):
     """ALWAYS the same 200 for every email (known, unknown, inactive, cancelled, email codes off). The code
-    is sent, if at all, by a background task after this response has gone."""
+    is sent, if at all, by the dedicated sender thread (launcher/sender.py); this request only queues it, so
+    a slow or failing mail server never holds a request thread."""
     try:
         with control_conn() as control:
             challenge, code = signin.start(control, body.email, client_ip(request))
     except signin.RateLimited:
         return _RATE_LIMITED
-    background.add_task(signin.deliver, challenge, body.email, code)
+    signin.deliver(challenge, body.email, code)
     return {"challenge": challenge, "expires_in": signin.expires_in(),
             "resend_after": config.SIGNIN_EMAIL_GAP_SECONDS}
 

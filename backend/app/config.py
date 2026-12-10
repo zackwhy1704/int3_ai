@@ -114,7 +114,9 @@ SIGNIN_LOCK_AFTER_DEAD = 3              # dead codes for one email within SIGNIN
 SIGNIN_LOCK_HOURS = 24                  # ... lock new sign-ins for that email this long
 SIGNIN_MAX_DEVICES = 5                  # active launcher devices per user (email-code sign-in)
 SIGNIN_AUDIT_DAYS = int(os.environ.get("SIGNIN_AUDIT_DAYS", "365"))
-SIGNIN_SEND_RETRY_SECONDS = (2, 8, 20)  # a failed send is retried after these pauses (~30 s), then audited
+SIGNIN_SEND_RETRY_SECONDS = (2, 8, 20)  # a failed send is retried after these pauses (~30 s), then audited;
+                                        # by the sender thread (launcher/sender.py), never a sleep on a request thread
+SIGNIN_SEND_QUEUE_MAX = int(os.environ.get("SIGNIN_SEND_QUEUE_MAX", "1000"))  # queued sign-in mails per brain process
 # M6-D12: the hops whose X-Int3-Client-IP header the brain believes (the launcher edges; comma-separated compose
 # service names or IPs). Empty = never believed: every caller shares one per-IP bucket.
 SIGNIN_TRUSTED_PEERS = os.environ.get("SIGNIN_TRUSTED_PEERS", "")

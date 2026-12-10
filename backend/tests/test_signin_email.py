@@ -1,7 +1,8 @@
 """M6 launcher sign-in by email one-time code (app/launcher/signin.py, docs/M6_SIGNIN_DESIGN.md §2, §7).
 
-Most tests capture the outgoing mail with a recording sender (TestClient runs the background send before it
-returns); test_a_code_really_sent_through_smtp_signs_in reads it from the local fake (Mailpit) instead.
+Most tests capture the outgoing mail with a recording sender; the send runs on the dedicated sender thread,
+so the start() helper waits for its queue to empty (signin.SENDER.drain). test_a_code_really_sent_through_smtp
+_signs_in reads the mail from the local fake (Mailpit) instead.
 Synthetic fixture users only.
 """
 
@@ -68,6 +69,7 @@ def outbox(client, monkeypatch):
 
 def start(client, email):
     r = client.post(START, json={"email": email, "label": "pc", "platform": "windows"})
+    assert signin.SENDER.drain(30), "the sign-in sender did not finish"
     return r
 
 

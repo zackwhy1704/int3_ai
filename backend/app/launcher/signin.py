@@ -1,15 +1,16 @@
 """M6 launcher sign-in by email one-time code (docs/M6_SIGNIN_DESIGN.md §1-§2).
 
     start(email)  ->  ALWAYS the same answer (an opaque challenge id), whatever the email
-    deliver(...)  ->  after the response (a background task): only for an active user of a tenant that
-                      allows email codes, within the limits and not locked: send the code
+    deliver(...)  ->  queue the code for the one dedicated sender thread (launcher/sender.py), which sends it
+                      only for an active user of a tenant that allows email codes, within the limits and
+                      not locked; no request thread waits on mail
     verify(challenge, code)  ->  a device session (tokens.open_device_session(..., "email_code")) or the
                       one generic failure, the same for every reason
 
 Never revealing whether an email exists:
   * `start` does the same work for every email: a per-IP check, one challenge row with a fresh code's MAC,
-    one audit row. Looking the email up, the per-email limits, the lockout and the send all happen in
-    `deliver`, after the response has gone.
+    one audit row. Looking the email up, the per-email limits, the lockout and the send all happen in the
+    dedicated sender thread (send_job), after the response has gone.
   * A challenge whose code was never sent has no tenant/user, so `verify` fails on it exactly as on a wrong
     code: same status, same body, same attempt countdown, same death after SIGNIN_MAX_ATTEMPTS.
 
@@ -24,13 +25,13 @@ import hashlib
 import hmac
 import logging
 import secrets
-import time
 import uuid
 from datetime import timedelta
 
 from .. import config, mail
 from ..db import control_conn
 from . import tokens
+from .sender import Sender
 
 log = logging.getLogger("launcher.signin")
 
@@ -90,7 +91,7 @@ def _count(c, sql: str, args: tuple) -> int:
 
 def start(control, email: str, ip: str | None) -> tuple[str, str]:
     """(challenge id, code). Same work and the same answer for every email; the caller schedules
-    deliver(challenge_id, email, code) to run after the response. RateLimited past the per-IP limit."""
+    deliver(challenge_id, email, code) (queued for the sender thread). RateLimited past the per-IP limit."""
     ek, ik = email_key(email), ip_key(ip)
     if _count(control, "signin_challenges WHERE ip_key = %s AND created_at > now() - interval '1 hour'",
               (ik,)) >= config.SIGNIN_IP_START_PER_HOUR:
@@ -157,48 +158,80 @@ def _send_limit(control, ek: str) -> str | None:
     return None
 
 
-def deliver(challenge_id: str, email: str, code: str, sleep=time.sleep) -> None:
-    """The background half of start: send the code if, and only if, the email is a live user's, the tenant
-    allows email codes, no limit is hit and the email is not locked. Issuing the code (setting the user on
-    the challenge) also retires that email's older live codes: one live code per email. Never raises."""
+def _issue(challenge_id: str, email: str):
+    """Decide whether this challenge gets a code, and if so tie it to the user: (tenant_id, user_id) or None.
+    Only an active user of a live tenant that allows email codes, within the limits and not locked, gets one.
+    Issuing also retires that email's older live codes (one live code per email)."""
+    with control_conn() as c:
+        target = _target(c, email)
+        if target is None:
+            return None
+        ek = email_key(email)
+        with c.transaction():
+            c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (ek,))
+            if locked(c, ek):
+                return None  # silent; the lockout itself was audited (and counted for the alert)
+            why = _send_limit(c, ek)
+            if why is not None:
+                audit(c, "rate_limited", tenant_id=target["tenant_id"], user_id=target["user_id"],
+                      email_key=ek, detail=why)
+                return None
+            issued = c.execute(
+                f"UPDATE signin_challenges SET tenant_id = %s, user_id = %s WHERE id = %s AND {_LIVE}"
+                " RETURNING id", (target["tenant_id"], target["user_id"], challenge_id)).fetchone()
+            if issued is None:
+                return None
+            c.execute(f"UPDATE signin_challenges SET dead_at = now() WHERE email_key = %s AND id <> %s"
+                      f" AND {_LIVE}", (ek, challenge_id))
+        return target["tenant_id"], target["user_id"]
+
+
+def _still_live(challenge_id: str) -> bool:
+    with control_conn() as c:
+        return c.execute(f"SELECT 1 FROM signin_challenges WHERE id = %s AND {_LIVE}",
+                         (challenge_id,)).fetchone() is not None
+
+
+def send_job(job: dict):
+    """One step of a sign-in mail job, run by the dedicated sender thread (never a request thread):
+    the first step issues the code (or drops the job), then each step tries one send. A failed send is not
+    retried by sleeping: it returns (pause, job) and the sender runs it again after the pause, working on
+    other jobs meanwhile. After the last retry it is audited send_failed. Never raises."""
     try:
-        with control_conn() as c:
-            target = _target(c, email)
+        if job.get("target") is None:
+            target = _issue(job["challenge"], job["email"])
             if target is None:
-                return
-            ek = email_key(email)
-            with c.transaction():
-                c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (ek,))
-                if locked(c, ek):
-                    return  # silent; the lockout itself was audited and alerted
-                why = _send_limit(c, ek)
-                if why is not None:
-                    audit(c, "rate_limited", tenant_id=target["tenant_id"], user_id=target["user_id"],
-                          email_key=ek, detail=why)
-                    return
-                issued = c.execute(
-                    f"UPDATE signin_challenges SET tenant_id = %s, user_id = %s WHERE id = %s AND {_LIVE}"
-                    " RETURNING id", (target["tenant_id"], target["user_id"], challenge_id)).fetchone()
-                if issued is None:
-                    return
-                c.execute(f"UPDATE signin_challenges SET dead_at = now() WHERE email_key = %s AND id <> %s"
-                          f" AND {_LIVE}", (ek, challenge_id))
-            subject, text, html = mail.signin_code_message(code, config.SIGNIN_CODE_MINUTES)
-            for pause in (*config.SIGNIN_SEND_RETRY_SECONDS, None):
-                try:
-                    mail.mailer().send(normalise(email), subject, text, html)
-                    audit(c, "sent", tenant_id=target["tenant_id"], user_id=target["user_id"], email_key=ek)
-                    return
-                except mail.MailError as e:
-                    reason = str(e)
-                    if pause is None:
-                        break
-                    sleep(pause)
-            audit(c, "send_failed", tenant_id=target["tenant_id"], user_id=target["user_id"], email_key=ek,
-                  detail=reason[:120])
-            log.warning("sign-in code not sent: tenant=%s (%s)", target["tenant_id"], reason[:120])
-    except Exception:  # a background task must not die loudly with the email in a traceback
+                return None
+            job = {**job, "target": target, "attempt": 0}
+        elif not _still_live(job["challenge"]):
+            return None  # expired, superseded or used while waiting for the retry: nothing to send
+        tenant_id, user_id = job["target"]
+        ek = email_key(job["email"])
+        subject, text, html = mail.signin_code_message(job["code"], config.SIGNIN_CODE_MINUTES)
+        try:
+            mail.mailer().send(normalise(job["email"]), subject, text, html)
+        except mail.MailError as e:
+            pauses = config.SIGNIN_SEND_RETRY_SECONDS
+            if job["attempt"] < len(pauses):
+                return pauses[job["attempt"]], {**job, "attempt": job["attempt"] + 1}
+            with control_conn() as c:
+                audit(c, "send_failed", tenant_id=tenant_id, user_id=user_id, email_key=ek, detail=str(e)[:120])
+            log.warning("sign-in code not sent: tenant=%s (%s)", tenant_id, str(e)[:120])
+            return None
+        with control_conn() as c:
+            audit(c, "sent", tenant_id=tenant_id, user_id=user_id, email_key=ek)
+    except Exception:  # never with the email in a traceback
         log.exception("sign-in delivery failed")
+    return None
+
+
+SENDER = Sender(send_job, config.SIGNIN_SEND_QUEUE_MAX)
+
+
+def deliver(challenge_id: str, email: str, code: str) -> bool:
+    """The background half of start: queue the code for the dedicated sender and return at once. False if
+    the queue is full (logged; the caller answers the same 200 regardless)."""
+    return SENDER.submit({"challenge": challenge_id, "email": email, "code": code, "target": None})
 
 
 # ── verify ──────────────────────────────────────────────────────────────────
