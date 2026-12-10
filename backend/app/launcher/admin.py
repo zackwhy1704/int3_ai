@@ -18,6 +18,7 @@ container), never from the API process.
     python -m app.launcher.admin ingest-stats --tenant brindlewood [--days 7]
     python -m app.launcher.admin set-signin-methods --tenant brindlewood invite,email_code
     python -m app.launcher.admin signin-unlock --email someone@brindlewood.example
+    python -m app.launcher.admin signin-stats --tenant brindlewood [--days 7]
 
 M5 ingestion (docs/M5_M365_INGEST_DESIGN.md). `ingest-add-source` creates a forwarding source that feeds one
 scope: a random address tag (the int3 forwarding address is <mailbox>+<tag>@<domain>) and the source's
@@ -51,7 +52,8 @@ database is at the current version (`python -m app.tenants.admin migrate`).
 M6 sign-in (docs/M6_SIGNIN_DESIGN.md). `set-signin-methods` sets how the company's people may sign in to the
 launcher (invite, email_code; microsoft later). Taking `invite` away also expires the tenant's unused invites in
 the same transaction; signed-in devices stay signed in. `signin-unlock` lifts an email's sign-in lockout (3 dead
-codes in 24 h); it is audited.
+codes in 24 h); it is audited. `signin-stats` prints counts only (events by method, devices by method); sent
+far above verified means the company's mail filter is probably holding the codes.
 """
 
 import argparse
@@ -120,6 +122,38 @@ def _label(action: str, detail: str | None) -> str:
         detail = detail.rsplit(": ", 1)[-1]
         return detail if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,59}", detail) else "other"
     return detail if _LABEL.fullmatch(detail) else "other"
+
+
+def _signin_stats(control, tenant_id: str, days: int) -> list[str]:
+    """M6: sign-in counts for one tenant over the last `days` days, from signin_audit (no email, code or
+    challenge id is stored). Events before the email is known to be a user's (start, per-IP limits) and the
+    lockouts carry no tenant: they are shown separately, for all tenants. "sent" much higher than "verified"
+    means the company's mail filter is likely eating the codes."""
+    rows = control.execute(
+        "SELECT tenant_id IS NULL AS global, method, event, coalesce(detail, '') AS detail, count(*) AS n"
+        " FROM signin_audit WHERE at > now() - make_interval(days => %s) AND (tenant_id = %s OR tenant_id IS NULL)"
+        " GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4", (days, tenant_id)).fetchall()
+    devices = control.execute(
+        "SELECT method, count(*) AS n FROM launcher_devices WHERE tenant_id = %s AND revoked_at IS NULL"
+        " GROUP BY method ORDER BY method", (tenant_id,)).fetchall()
+    out = [f"sign-in for tenant {tenant_id}, last {days} day(s) (counts only):"]
+
+    def section(rs):
+        for r in rs:
+            # detail is a limit name for rate_limited; free text (an SMTP error type, an operator) otherwise
+            label = f" ({r['detail']})" if r["event"] == "rate_limited" and r["detail"] else ""
+            out.append(f"  {r['method']} {r['event']}{label}: {r['n']}")
+    mine = [r for r in rows if not r["global"]]
+    section(mine)
+    if not mine:
+        out.append("  (nothing)")
+    out.append("  signed-in devices now, by method: "
+               + (", ".join(f"{d['method']} {d['n']}" for d in devices) or "none"))
+    other = [r for r in rows if r["global"]]
+    if other:
+        out.append("  not attributable to a tenant (all tenants):")
+        section(other)
+    return out
 
 
 def _ingest_stats(control, tenant_id: str, days: int) -> list[str]:
@@ -226,6 +260,9 @@ def main(argv: list[str] | None = None) -> None:
     ist = sub.add_parser("ingest-stats")
     ist.add_argument("--tenant", required=True)
     ist.add_argument("--days", type=int, default=7)
+    sst = sub.add_parser("signin-stats")
+    sst.add_argument("--tenant", required=True)
+    sst.add_argument("--days", type=int, default=7)
     a = ap.parse_args(argv)
 
     if a.cmd == "ingest-expire":
@@ -384,6 +421,13 @@ def main(argv: list[str] | None = None) -> None:
             if a.days < 1:
                 raise SystemExit("--days must be at least 1")
             for line in _ingest_stats(control, a.tenant, a.days):
+                print(line)
+        elif a.cmd == "signin-stats":
+            _require_control_current(control)
+            _tenant(control, a.tenant)
+            if a.days < 1:
+                raise SystemExit("--days must be at least 1")
+            for line in _signin_stats(control, a.tenant, a.days):
                 print(line)
         elif a.cmd == "unrecorded-versions":
             # Hermes packages local-mode launchers reported lately that record-build has not mapped to a

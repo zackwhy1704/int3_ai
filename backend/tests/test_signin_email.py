@@ -407,3 +407,26 @@ def test_an_unknown_peer_name_is_not_trusted(monkeypatch):
     from app.launcher import routes
     monkeypatch.setattr(config, "SIGNIN_TRUSTED_PEERS", "no-such-edge.invalid, ")
     assert routes._trusted_peers() == set()
+
+
+# ── signin-stats ────────────────────────────────────────────────────────────
+
+
+def test_signin_stats_prints_counts_only(client, outbox, capsys, monkeypatch):
+    email = email_of("ada")
+    good = start(client, email).json()["challenge"]
+    assert verify(client, good, outbox.codes_to(email)[0]).status_code == 200
+    start(client, email)  # inside 60 s: rate_limited (email_gap)
+    ghost = start(client, UNKNOWN).json()["challenge"]
+    verify(client, ghost, "000000")
+    capsys.readouterr()
+    admin.main(["signin-stats", "--tenant", "brindlewood", "--days", "1"])
+    out = capsys.readouterr().out
+    assert "sign-in for tenant brindlewood, last 1 day(s) (counts only):" in out
+    for line in ("email_code sent: 1", "email_code verified: 1", "email_code rate_limited (email_gap): 1",
+                 "signed-in devices now, by method: email_code 1", "not attributable to a tenant (all tenants):",
+                 "email_code start: 3", "email_code wrong_code: 1"):
+        assert line in out, line
+    assert "@" not in out and outbox.codes_to(email)[0] not in out and good not in out and ghost not in out
+    with pytest.raises(SystemExit):
+        admin.main(["signin-stats", "--tenant", "no_such_tenant"])
