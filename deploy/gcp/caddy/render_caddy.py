@@ -9,7 +9,11 @@ One site per host, each with its own certificate. https only:
     exactly what it sees on a local stack;
   * X-Forwarded-* is removed: Hermes always trusts loopback peers to supply those
     (config_defaults.py:1000), and our proxies reach it from loopback;
-  * no `log` directive: no access log, so a ?token= on a websocket URL is never written down.
+  * no `log` directive: no access log, so a ?token= on a websocket URL is never written down;
+  * M6-D12: on the two sign-in routes only, X-Int3-Client-IP is SET from the TCP peer ({remote_host}: no
+    trusted_proxies, so never taken from a header), overwriting anything the client sent; on every other path
+    a client-sent X-Int3-Client-IP is removed. The brain uses it for per-IP sign-in limits and trusts it only
+    from the edges (backend/app/launcher/routes.py client_ip).
 """
 import argparse
 import re
@@ -19,6 +23,8 @@ from pathlib import Path
 STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory"
 ID_RE = re.compile(r"^[a-f0-9]{16}$")
 BASE_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
+CLIENT_IP_HEADER = "X-Int3-Client-IP"
+SIGNIN_PATHS = ("/launcher/auth/email/start", "/launcher/auth/email/verify")
 
 
 def read_routes(text: str) -> list[tuple[str, int]]:
@@ -56,14 +62,28 @@ def render(routes: list[tuple[str, int]], base: str, issuer: str) -> str:
             f"https://{rid}.{base} {{\n"
             f"\ttls {{\n{acme}\t}}\n"
             '\theader Strict-Transport-Security "max-age=31536000"\n'
-            f"\treverse_proxy 127.0.0.1:{port} {{\n"
-            f"\t\theader_up Host 127.0.0.1:{port}\n"
-            "\t\theader_up -X-Forwarded-For\n"
-            "\t\theader_up -X-Forwarded-Proto\n"
-            "\t\theader_up -X-Forwarded-Host\n"
-            "\t}\n}\n"
+            f"\t@signin path {' '.join(SIGNIN_PATHS)}\n"
+            "\thandle @signin {\n"
+            + _proxy(port, f"header_up {CLIENT_IP_HEADER} {{remote_host}}")
+            + "\t}\n"
+            "\thandle {\n"
+            + _proxy(port, f"header_up -{CLIENT_IP_HEADER}")
+            + "\t}\n}\n"
         )
     return "\n".join(out)
+
+
+def _proxy(port: int, client_ip_rule: str) -> str:
+    """One reverse_proxy block (inside a handle): loopback Host, no X-Forwarded-*, and the client-IP rule."""
+    return (
+        f"\t\treverse_proxy 127.0.0.1:{port} {{\n"
+        f"\t\t\theader_up Host 127.0.0.1:{port}\n"
+        "\t\t\theader_up -X-Forwarded-For\n"
+        "\t\t\theader_up -X-Forwarded-Proto\n"
+        "\t\t\theader_up -X-Forwarded-Host\n"
+        f"\t\t\t{client_ip_rule}\n"
+        "\t\t}\n"
+    )
 
 
 def main() -> None:

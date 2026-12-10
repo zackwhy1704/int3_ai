@@ -18,9 +18,11 @@ queue of pending proposals for the scopes they own (statement, quote, the source
 decisions, through app.capture exactly as approval in Hermes chat (docs/M5_M365_INGEST_DESIGN.md §5).
 """
 
+import ipaddress
 import json
 import logging
 import secrets
+import socket
 import uuid
 from collections.abc import Iterator
 
@@ -122,9 +124,28 @@ class EmailVerify(BaseModel):
 _RATE_LIMITED = JSONResponse({"error": "rate_limited"}, status_code=429)
 
 
+def _trusted_peers() -> set[str]:
+    """The edges' addresses (M6-D12): SIGNIN_TRUSTED_PEERS names them (compose service names or IPs)."""
+    out: set[str] = set()
+    for name in filter(None, (n.strip() for n in config.SIGNIN_TRUSTED_PEERS.split(","))):
+        try:
+            out.update(ai[4][0] for ai in socket.getaddrinfo(name, None))
+        except OSError:
+            continue  # an edge that is down is simply not trusted
+    return out
+
+
 def client_ip(request: Request) -> str | None:
-    """The caller's address for the per-IP limits; None = the one shared bucket (no trusted edge header)."""
-    return None
+    """The caller's address for the per-IP sign-in limits. X-Int3-Client-IP is believed only from an edge
+    (Caddy sets it from the TCP peer and overwrites a client value; route_proxy forwards it only on the
+    sign-in routes). Anything else, a malformed value included: None = the one shared bucket."""
+    value = request.headers.get("x-int3-client-ip")
+    if not value or request.client is None or request.client.host not in _trusted_peers():
+        return None
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
 
 
 @router.post("/auth/email/start")

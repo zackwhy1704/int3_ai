@@ -110,6 +110,8 @@ services:
       INGEST_FORWARD_DOMAIN: ${INGEST_FORWARD_DOMAIN:-}
       INGEST_TRUSTED_AUTHSERV_ID: ${INGEST_TRUSTED_AUTHSERV_ID:-}
       INGEST_MAX_ATTEMPTS: ${INGEST_MAX_ATTEMPTS:-5}
+      # M6-D12: X-Int3-Client-IP (per-IP sign-in limits) is believed only from these hops.
+      SIGNIN_TRUSTED_PEERS: launcher-edge,launcher-edge-local
     networks:
       ext: {}
       brain-net:

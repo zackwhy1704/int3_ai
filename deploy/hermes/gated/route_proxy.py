@@ -21,6 +21,9 @@ A STUB rule (``GET /exact/path => {json}``) is answered BY THE PROXY with 200 an
 that body; the request never reaches the backend. Only GET, only exact paths: it
 exists so a page the pilot does not offer renders its own empty state instead of
 an error, and a stubbed write would lie about success.
+
+M6-D12: X-Int3-Client-IP (set by Caddy from the TCP peer) is forwarded ONLY on POST to the two launcher
+sign-in routes and dropped on every other request, websocket included, so it reaches nothing else.
 """
 import json
 import os
@@ -71,6 +74,18 @@ _log_lock = threading.Lock()
 # Hop-by-hop headers must not be forwarded; Host is rewritten by urllib.
 _SKIP_REQ = {"host", "connection", "keep-alive", "transfer-encoding", "upgrade"}
 _SKIP_RESP = {"connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length"}
+CLIENT_IP_HEADER = "x-int3-client-ip"
+SIGNIN_ROUTES = {("POST", "/launcher/auth/email/start"), ("POST", "/launcher/auth/email/verify")}
+
+
+def forward_header(name: str, method: str, path: str) -> bool:
+    """Whether a request header goes upstream: never a hop-by-hop one; the client-IP header only on sign-in."""
+    low = name.lower()
+    if low in _SKIP_REQ:
+        return False
+    if low == CLIENT_IP_HEADER:
+        return (method, path) in SIGNIN_ROUTES
+    return True
 
 
 def match(method: str, path: str) -> tuple[bool, bytes | None]:
@@ -140,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = self.rfile.read(length) if length else None
         req = urllib.request.Request(UPSTREAM + self.path, data=payload, method=self.command)
         for name, value in self.headers.items():
-            if name.lower() not in _SKIP_REQ:
+            if forward_header(name, self.command, path):
                 req.add_header(name, value)
 
         try:
@@ -176,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
         upstream.settimeout(None)
 
         head = [f"{self.command} {self.path} {self.request_version}"]
-        head += [f"{name}: {value}" for name, value in self.headers.items()]
+        head += [f"{name}: {value}" for name, value in self.headers.items() if name.lower() != CLIENT_IP_HEADER]
         upstream.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
 
         client = self.connection

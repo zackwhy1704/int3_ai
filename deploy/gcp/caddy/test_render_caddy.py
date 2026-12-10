@@ -82,3 +82,26 @@ def test_bad_inputs_refused():
         rc.render([], "app.int3labs.app\n{", "production")
     with pytest.raises(ValueError):
         rc.render([], "app.int3labs.app", "plain")
+
+
+def _handles(site: str) -> tuple[str, str]:
+    signin = site[site.index("\thandle @signin {"):site.index("\thandle {")]
+    rest = site[site.index("\thandle {"):]
+    return signin, rest
+
+
+def test_client_ip_header_is_set_from_the_peer_only_on_the_two_signin_routes():
+    """M6-D12: on the sign-in routes Caddy SETS X-Int3-Client-IP from the TCP peer (overwriting any client
+    value); everywhere else it removes a client-sent one. Every site, so no door forgets it."""
+    text = rc.render(rc.read_routes(LOCAL_ROUTES), "app.int3labs.app", "production")
+    for rid in ("0123456789abcdef", "fedcba9876543210", "1111111111111111", "2222222222222222"):
+        site = _site(text, rid)
+        assert "\t@signin path /launcher/auth/email/start /launcher/auth/email/verify\n" in site
+        signin, rest = _handles(site)
+        assert "header_up X-Int3-Client-IP {remote_host}" in signin
+        assert "header_up -X-Int3-Client-IP" in rest and "{remote_host}" not in rest
+        assert "trusted_proxies" not in site and "client_ip" not in site  # the peer, never a header
+        for block in (signin, rest):
+            for h in ("X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"):
+                assert f"header_up -{h}" in block
+            assert block.count("reverse_proxy 127.0.0.1:") == 1

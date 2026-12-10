@@ -13,6 +13,8 @@
 GET  /launcher/healthz          # uptime check: {"ok": true}, no auth, no data
 POST /launcher/auth/invite      # redeem a single-use invite -> device session
 POST /launcher/auth/refresh     # rotate the refresh token (reuse revokes the device)
+POST /launcher/auth/email/start   # M6: ask for a sign-in code (same answer for every email)
+POST /launcher/auth/email/verify  # M6: code -> device session
 POST /launcher/auth/revoke      # sign out: revoke this device
 GET  /launcher/devices          # account: this user's signed-in devices
 POST /launcher/devices/*        # account: /{id}/revoke (own devices only; 404 otherwise)

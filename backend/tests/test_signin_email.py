@@ -380,3 +380,30 @@ def test_no_email_code_or_challenge_id_in_logs_or_audit(client, outbox, caplog):
         rows = c.execute("SELECT * FROM signin_audit").fetchall()
     dump = str(rows)
     assert rows and "@" not in dump and code not in dump and a not in dump and g not in dump
+
+
+# ── M6-D12: the client address comes only from a trusted edge ───────────────
+
+
+def test_per_ip_buckets_use_the_edge_header_only_from_a_trusted_peer(client, outbox, monkeypatch):
+    from app.launcher import routes
+    monkeypatch.setattr(config, "SIGNIN_IP_START_PER_HOUR", 1)
+
+    def go(ip):
+        return client.post(START, json={"email": UNKNOWN}, headers={"X-Int3-Client-IP": ip}).status_code
+
+    # not trusted (no edge configured): the header is ignored, everyone shares one bucket
+    assert [go("198.51.100.1"), go("198.51.100.2")] == [200, 429]
+    with _control() as c:
+        c.execute("DELETE FROM signin_challenges")
+    monkeypatch.setattr(routes, "_trusted_peers", lambda: {"testclient"})  # TestClient's peer address
+    assert [go("198.51.100.1"), go("198.51.100.2"), go("198.51.100.1")] == [200, 200, 429]
+    with _control() as c:
+        c.execute("DELETE FROM signin_challenges")
+    assert [go("not-an-ip"), go("also bad")] == [200, 429]  # malformed = the shared bucket
+
+
+def test_an_unknown_peer_name_is_not_trusted(monkeypatch):
+    from app.launcher import routes
+    monkeypatch.setattr(config, "SIGNIN_TRUSTED_PEERS", "no-such-edge.invalid, ")
+    assert routes._trusted_peers() == set()

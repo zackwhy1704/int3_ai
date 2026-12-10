@@ -119,7 +119,8 @@ HOSTED_EDGE = Path(__file__).with_name("launcher-edge.allowlist")
 LOCAL_EDGE = Path(__file__).with_name("launcher-edge-local.allowlist")
 ROUTES_PY = Path(__file__).resolve().parents[3] / "backend" / "app" / "launcher" / "routes.py"
 
-SHARED = [("GET", "/launcher/healthz"), ("POST", "/launcher/auth/invite"), ("POST", "/launcher/auth/refresh"),
+SHARED = [("GET", "/launcher/healthz"), ("POST", "/launcher/auth/email/start"), ("POST", "/launcher/auth/email/verify"),
+          ("POST", "/launcher/auth/invite"), ("POST", "/launcher/auth/refresh"),
           ("POST", "/launcher/auth/revoke"), ("GET", "/launcher/devices"), ("POST", "/launcher/devices/d1/revoke"),
           ("GET", "/launcher/me"), ("GET", "/launcher/compat")]
 LOCAL_ONLY = [("GET", "/launcher/local/policy"), ("POST", "/launcher/local/posture"),
@@ -215,3 +216,69 @@ def test_every_launcher_route_is_on_the_right_edge():
         else:
             want = (True, True)
         assert (hosted, local) == want, f"{m} {p}: hosted={hosted} local={local}, want {want}"
+
+
+# ── M6-D12: the client-IP header crosses the edge only on the two sign-in routes ─────────────────────
+
+
+@pytest.fixture()
+def header_edge(monkeypatch, tmp_path):
+    seen: list[tuple[str, str | None]] = []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            return
+
+        def _any(self):
+            seen.append((f"{self.command} {self.path}", self.headers.get("X-Int3-Client-IP")))
+            length = int(self.headers.get("content-length") or 0)
+            if length:
+                self.rfile.read(length)
+            body = b"{}"
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _any
+
+    up = ThreadingHTTPServer(("127.0.0.1", _free_port()), Upstream)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    monkeypatch.setattr(rp, "UPSTREAM", f"http://127.0.0.1:{up.server_port}")
+    monkeypatch.setattr(rp, "ALLOW", rp._load_rules(str(LOCAL_EDGE)))
+    monkeypatch.setattr(rp, "ENFORCING", True)
+    monkeypatch.setattr(rp, "LOG_PATH", str(tmp_path / "routes.log"))
+    srv = ThreadingHTTPServer(("127.0.0.1", _free_port()), rp.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}", seen
+    srv.shutdown()
+    up.shutdown()
+
+
+def _post(url: str, headers: dict) -> int:
+    req = urllib.request.Request(url, data=b"{}", method="POST", headers={"content-type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status
+
+
+def test_client_ip_header_is_forwarded_only_on_the_signin_routes(header_edge):
+    base, seen = header_edge
+    for path in ("/launcher/auth/email/start", "/launcher/auth/email/verify"):
+        assert _post(base + path, {"X-Int3-Client-IP": "203.0.113.7"}) == 200
+    assert _post(base + "/launcher/auth/invite", {"X-Int3-Client-IP": "203.0.113.7"}) == 200
+    assert _post(base + "/launcher/auth/refresh", {"x-int3-client-ip": "203.0.113.7"}) == 200  # any case
+    req = urllib.request.Request(base + "/launcher/me", headers={"X-Int3-Client-IP": "203.0.113.7"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.status == 200
+    assert seen == [("POST /launcher/auth/email/start", "203.0.113.7"),
+                    ("POST /launcher/auth/email/verify", "203.0.113.7"),
+                    ("POST /launcher/auth/invite", None), ("POST /launcher/auth/refresh", None),
+                    ("GET /launcher/me", None)]
+
+
+def test_forward_header_policy():
+    assert rp.forward_header("X-Int3-Client-IP", "POST", "/launcher/auth/email/start")
+    assert not rp.forward_header("X-Int3-Client-IP", "GET", "/launcher/auth/email/start")
+    assert not rp.forward_header("X-INT3-CLIENT-IP", "POST", "/launcher/auth/email/start/")
+    assert not rp.forward_header("Host", "POST", "/launcher/auth/email/start")
+    assert rp.forward_header("Authorization", "GET", "/launcher/me")
