@@ -90,3 +90,13 @@ INGEST_MAX_ATTEMPTS = int(os.environ.get("INGEST_MAX_ATTEMPTS", "5"))
 LOCAL_MCP_URL = os.environ.get("LOCAL_MCP_URL", "http://127.0.0.1:8200/mcp")
 # Public base URL of the key-intake service; the BYOK link the launcher opens is <base>/key/<token>.
 KEY_INTAKE_BASE_URL = os.environ.get("KEY_INTAKE_BASE_URL", "")
+
+# M6 outgoing mail (app/mail.py): SMTP to the provider (M6-D1: SES Singapore or Postmark, the partner
+# company's choice), or to the local fake (Mailpit, compose dev profile). Empty host = mail not configured:
+# a sign-in code is then never sent (audited send_failed).
+MAIL_SMTP_HOST = os.environ.get("MAIL_SMTP_HOST", "")
+MAIL_SMTP_PORT = int(os.environ.get("MAIL_SMTP_PORT", "587"))
+MAIL_SMTP_USER = os.environ.get("MAIL_SMTP_USER", "")
+MAIL_SMTP_PASSWORD = os.environ.get("MAIL_SMTP_PASSWORD", "")
+MAIL_SMTP_TLS = os.environ.get("MAIL_SMTP_TLS", "starttls")
+MAIL_FROM = os.environ.get("MAIL_FROM", "")

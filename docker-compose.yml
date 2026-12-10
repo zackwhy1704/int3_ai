@@ -17,6 +17,12 @@ x-runtime-env: &runtime-env
   MS_CLIENT_SECRET: ${MS_CLIENT_SECRET:-}
   MOCK_OIDC_URL: ${MOCK_OIDC_URL:-}
   MOCK_OIDC_PUBLIC_URL: ${MOCK_OIDC_PUBLIC_URL:-}
+  # M6 sign-in codes: the local fake mail server (mailpit, dev profile). A real provider is set in .env.
+  MAIL_SMTP_HOST: ${MAIL_SMTP_HOST:-mailpit}
+  MAIL_SMTP_PORT: ${MAIL_SMTP_PORT:-1025}
+  MAIL_SMTP_TLS: ${MAIL_SMTP_TLS:-none}
+  MAIL_FROM: ${MAIL_FROM:-int3 <no-reply@int3.invalid>}
+  MAILPIT_API_URL: ${MAILPIT_API_URL:-http://mailpit:8025}
 
 # Postgres superuser: only the database itself, the one-shot init job and the
 # tools container get these. The API process (backend) never does.
@@ -103,6 +109,17 @@ services:
       JSON_CONFIG: '{"interactiveLogin": true}'
     ports:
       - "8081:8080"
+
+  # Local fake mail server (M6): SMTP in on 1025, messages readable over its HTTP API / web UI on 8025.
+  # Development and tests only; nothing it receives leaves the PC.
+  mailpit:
+    image: axllent/mailpit:v1.21.8
+    profiles: [dev]
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:8025:8025"
 
   tools:
     build:
