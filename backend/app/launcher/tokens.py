@@ -38,8 +38,10 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def mint_invite(control, tenant_id: str, user_id: str, ttl_hours: float, created_by: str) -> str:
-    """Return a single-use invite code (plaintext ONCE). The identity must exist."""
+def mint_invite(control, tenant_id: str, user_id: str, ttl_hours: float | None, created_by: str) -> str:
+    """Return a single-use invite code (plaintext ONCE). The identity must exist. ttl_hours is capped at
+    LAUNCHER_INVITE_MAX_HOURS; None (the operator's explicit --no-expiry) stores 'infinity': the invite
+    never expires, and only its use, revoke-user or cancel-tenant ends it."""
     if not control.execute(
         "SELECT 1 FROM identities WHERE tenant_id = %s AND user_id = %s", (tenant_id, user_id)
     ).fetchone():
@@ -47,12 +49,16 @@ def mint_invite(control, tenant_id: str, user_id: str, ttl_hours: float, created
     if control.execute("SELECT 1 FROM tenants WHERE id = %s AND cancelled_at IS NOT NULL",
                        (tenant_id,)).fetchone():
         raise ValueError(f"tenant {tenant_id} is cancelled; reinstate it before inviting anyone")
-    ttl = max(0.0, min(float(ttl_hours), float(config.LAUNCHER_INVITE_MAX_HOURS)))
     code = INVITE_PREFIX + secrets.token_urlsafe(32)
+    if ttl_hours is None:
+        expires = "infinity"
+    else:
+        ttl = max(0.0, min(float(ttl_hours), float(config.LAUNCHER_INVITE_MAX_HOURS)))
+        expires = (_now() + timedelta(hours=ttl)).isoformat()
     control.execute(
         "INSERT INTO launcher_invites (token_hash, tenant_id, user_id, expires_at, created_by)"
-        " VALUES (%s, %s, %s, %s, %s)",
-        (hash_token(code), tenant_id, user_id, _now() + timedelta(hours=ttl), created_by),
+        " VALUES (%s, %s, %s, %s::timestamptz, %s)",
+        (hash_token(code), tenant_id, user_id, expires, created_by),
     )
     return code
 
