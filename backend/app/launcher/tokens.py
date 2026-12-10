@@ -21,6 +21,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from .. import config
+from ..db import tenant_conn
 
 log = logging.getLogger("launcher")
 
@@ -122,6 +123,11 @@ def open_device_session(control, tenant_id: str, user_id: str, label: str, platf
     return _issue_pair(control, device["id"])
 
 
+def _user_active(tenant_id: str, user_id: str) -> bool:
+    with tenant_conn(tenant_id) as t:
+        return t.execute("SELECT 1 FROM users WHERE id = %s AND active", (user_id,)).fetchone() is not None
+
+
 def refresh(control, refresh_token: str) -> dict | None:
     """Rotate: consume a live refresh token and issue a new pair. A refresh token that was
     already used is evidence of theft (the legitimate holder rotated past it): revoke the
@@ -136,10 +142,17 @@ def refresh(control, refresh_token: str) -> dict | None:
         " AND d.id = t.device_id AND d.revoked_at IS NULL"
         " AND i.tenant_id = d.tenant_id AND i.user_id = d.user_id"
         " AND tn.id = d.tenant_id AND tn.cancelled_at IS NULL"
-        " RETURNING t.device_id",
+        " RETURNING t.device_id, d.tenant_id, d.user_id",
         (h,),
     ).fetchone()
     if row is not None:
+        # M6-D9: a deactivated user's device stops rotating and shows as signed out (their data access
+        # already ended at _principal_for, which loads active users only).
+        if not _user_active(row["tenant_id"], row["user_id"]):
+            revoke_device(control, row["device_id"])
+            log.info("launcher refresh refused, user inactive: tenant=%s device=%s",
+                     row["tenant_id"], row["device_id"])
+            return None
         return _issue_pair(control, row["device_id"])
     reused = control.execute(
         "SELECT device_id FROM launcher_tokens"

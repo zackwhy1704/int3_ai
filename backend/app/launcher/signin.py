@@ -29,7 +29,7 @@ import uuid
 from datetime import timedelta
 
 from .. import config, mail
-from ..db import control_conn, tenant_conn
+from ..db import control_conn
 from . import tokens
 
 log = logging.getLogger("launcher.signin")
@@ -106,9 +106,7 @@ def start(control, email: str, ip: str | None) -> tuple[str, str]:
     return challenge_id, code
 
 
-def _user_active(tenant_id: str, user_id: str) -> bool:
-    with tenant_conn(tenant_id) as t:
-        return t.execute("SELECT 1 FROM users WHERE id = %s AND active", (user_id,)).fetchone() is not None
+_user_active = tokens._user_active
 
 
 def _target(control, email: str):

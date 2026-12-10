@@ -349,6 +349,19 @@ def test_turning_invites_off_refuses_and_expires_them_but_keeps_devices(client, 
         admin.main(["set-signin-methods", "--tenant", "brindlewood", "microsoft"])
 
 
+def test_deactivate_user_ends_an_email_code_device_and_refuses_new_codes(client, outbox, capsys):
+    email = email_of("ada")
+    pair = verify(client, start(client, email).json()["challenge"], outbox.codes_to(email)[0]).json()
+    admin.main(["deactivate-user", "--tenant", "brindlewood", "--user", "ada"])
+    assert "revoked 1 launcher device(s)" in capsys.readouterr().out
+    assert client.get("/launcher/me", headers={"Authorization": f"Bearer {pair['access_token']}"}).status_code == 401
+    assert client.post("/launcher/auth/refresh", json={"refresh_token": pair["refresh_token"]}).status_code == 401
+    _age_challenges(email, 61)
+    challenge = start(client, email).json()["challenge"]
+    assert len(outbox.codes_to(email)) == 1  # nothing new sent
+    assert verify(client, challenge, "123456").json() == {"error": "code_wrong_or_expired", "attempts_left": 4}
+
+
 # ── logs and audit ──────────────────────────────────────────────────────────
 
 

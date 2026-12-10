@@ -3,6 +3,7 @@ container), never from the API process.
 
     python -m app.launcher.admin invite --tenant brindlewood --user priya [--ttl-hours 72]
     python -m app.launcher.admin revoke-user --tenant brindlewood --user priya
+    python -m app.launcher.admin deactivate-user --tenant brindlewood --user priya
     python -m app.launcher.admin record-build --platform windows --package-version <observed> --release v0.22.6
     python -m app.launcher.admin cancel-tenant --tenant brindlewood
     python -m app.launcher.admin reinstate-tenant --tenant brindlewood
@@ -30,6 +31,8 @@ item at once.
 `invite` prints a single-use invite LINK (<server>/invite#<code>) to deliver out of band (e.g.
 WhatsApp). It expires after --ttl-hours (at most LAUNCHER_INVITE_MAX_HOURS). `revoke-user` ends unused invites and
 every launcher device of that user (offboarding, lost laptop when they cannot do it themselves).
+`deactivate-user` is the leaver path (M6-D9): it signs out every device and ends unused invites, then marks the
+user inactive, so they cannot sign in again by any method and nothing keeps refreshing.
 `record-build` records an OBSERVED official Hermes Desktop package version (the launcher shows it;
 MSIX versions cannot be derived from the tag) against a release in hermes_compat, so the launcher
 reports that build with the release's state instead of "untested".
@@ -183,6 +186,9 @@ def main(argv: list[str] | None = None) -> None:
     ssm.add_argument("methods", help="comma-separated: " + ",".join(SIGNIN_SETTABLE))
     sul = sub.add_parser("signin-unlock")
     sul.add_argument("--email", required=True)
+    dea = sub.add_parser("deactivate-user")
+    dea.add_argument("--tenant", required=True)
+    dea.add_argument("--user", required=True)
     rev = sub.add_parser("revoke-user")
     rev.add_argument("--tenant", required=True)
     rev.add_argument("--user", required=True)
@@ -413,19 +419,32 @@ def main(argv: list[str] | None = None) -> None:
             print(f"tenant {a.tenant} reinstated (cancelled since {t['cancelled_at'].isoformat()});"
                   f" {purged} memor{'y was' if purged == 1 else 'ies were'} purged meanwhile")
             print("  every launcher device stays signed out and old invites stay expired: invite each user again")
-        else:
-            devices = control.execute(
-                "SELECT id FROM launcher_devices WHERE tenant_id = %s AND user_id = %s"
-                " AND revoked_at IS NULL",
-                (a.tenant, a.user),
-            ).fetchall()
-            for d in devices:
-                tokens.revoke_device(control, d["id"])
-            # an unused invite must not outlive the revocation
-            invites = control.execute(
-                "UPDATE launcher_invites SET expires_at = now() WHERE tenant_id = %s AND user_id = %s"
-                " AND used_at IS NULL AND expires_at > now()", (a.tenant, a.user)).rowcount
+        else:  # revoke-user, deactivate-user
+            if a.cmd == "deactivate-user":
+                _tenant(control, a.tenant)
+                with admin_tenant_conn(a.tenant, vector=False) as t:
+                    if t.execute("SELECT 1 FROM users WHERE id = %s", (a.user,)).fetchone() is None:
+                        raise SystemExit(f"no user {a.user} in tenant {a.tenant}")
+            # One control transaction: every device and unused invite ends together. The users row is in the
+            # tenant database (no cross-database transaction), so it is marked inactive AFTER this commits: a
+            # failure in between leaves the user signed out everywhere, never the other way round.
+            with control.transaction():
+                devices = control.execute(
+                    "SELECT id FROM launcher_devices WHERE tenant_id = %s AND user_id = %s"
+                    " AND revoked_at IS NULL",
+                    (a.tenant, a.user),
+                ).fetchall()
+                for d in devices:
+                    tokens.revoke_device(control, d["id"])
+                # an unused invite must not outlive the revocation
+                invites = control.execute(
+                    "UPDATE launcher_invites SET expires_at = now() WHERE tenant_id = %s AND user_id = %s"
+                    " AND used_at IS NULL AND expires_at > now()", (a.tenant, a.user)).rowcount
             print(f"revoked {len(devices)} launcher device(s) and {invites} unused invite(s) for {a.user}@{a.tenant}")
+            if a.cmd == "deactivate-user":
+                with admin_tenant_conn(a.tenant, vector=False) as t:
+                    t.execute("UPDATE users SET active = false WHERE id = %s", (a.user,))
+                print(f"{a.user}@{a.tenant} deactivated: no sign-in by any method, no refresh, no data access")
 
 
 if __name__ == "__main__":

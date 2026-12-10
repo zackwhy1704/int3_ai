@@ -9,6 +9,7 @@ Invariants proven here:
   - refresh tokens rotate; presenting a USED one revokes the whole device
   - a desktop token works only at the ingress of the backend it was minted for
   - revoking a device, deactivating the user or removing their identity kills every token
+  - a deactivated user's refresh is refused and the device is signed out (M6-D9); deactivate-user does it at once
   - launcher, service and desktop tokens never stand in for one another
   - BYOK link and admin flag: admin only
 """
@@ -322,6 +323,47 @@ def test_deactivated_user_loses_launcher_and_desktop_tokens(client):
     finally:
         with admin_tenant_conn("brindlewood", vector=False) as t:
             t.execute("UPDATE users SET active = true WHERE id = 'priya'")
+
+
+def test_refresh_requires_an_active_user_and_signs_the_device_out(client):
+    """M6-D9: deactivating directly in the tenant DB (no command) still stops refresh, and the device then
+    shows as revoked instead of rotating forever."""
+    s = _sign_in(client, "priya")
+    with admin_tenant_conn("brindlewood", vector=False) as t:
+        t.execute("UPDATE users SET active = false WHERE id = 'priya'")
+    try:
+        assert client.post("/launcher/auth/refresh", json={"refresh_token": s["refresh_token"]}).status_code == 401
+        with admin_conn(config.CONTROL_DB) as c:
+            assert c.execute("SELECT revoked_at IS NOT NULL AS r FROM launcher_devices WHERE id = %s",
+                             (s["device_id"],)).fetchone()["r"]
+    finally:
+        with admin_tenant_conn("brindlewood", vector=False) as t:
+            t.execute("UPDATE users SET active = true WHERE id = 'priya'")
+
+
+def test_deactivate_user_signs_out_every_device_and_ends_invites(client, capsys):
+    from app.launcher import admin
+    a, b = _sign_in(client, "marcus", "pc one"), _sign_in(client, "marcus", "pc two")
+    unused = _invite("marcus")
+    try:
+        admin.main(["deactivate-user", "--tenant", "brindlewood", "--user", "marcus"])
+        out = capsys.readouterr().out
+        assert "unused invite(s)" in out and "marcus@brindlewood deactivated" in out
+        with admin_conn(config.CONTROL_DB) as c:
+            live = c.execute("SELECT count(*) AS n FROM launcher_devices WHERE tenant_id = 'brindlewood'"
+                             " AND user_id = 'marcus' AND revoked_at IS NULL").fetchone()["n"]
+        assert live == 0
+        for s in (a, b):
+            assert client.get("/launcher/me", headers=_bearer(s["access_token"])).status_code == 401
+            assert client.post("/launcher/auth/refresh",
+                               json={"refresh_token": s["refresh_token"]}).status_code == 401
+        r = client.post("/launcher/auth/invite", json={"invite": unused, "label": "x", "platform": "windows"})
+        assert r.status_code == 401
+        with pytest.raises(SystemExit):
+            admin.main(["deactivate-user", "--tenant", "brindlewood", "--user", "nobody"])
+    finally:
+        with admin_tenant_conn("brindlewood", vector=False) as t:
+            t.execute("UPDATE users SET active = true WHERE id = 'marcus'")
 
 
 def test_removed_identity_loses_every_launcher_credential(client):
