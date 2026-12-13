@@ -171,6 +171,8 @@ Evaluation, `docs/CODE_SIGNING.md`), with a `SHA256SUMS` asset and the SHA-256 i
 
 | Tag | Asset | For |
 |---|---|---|
+| `launcher-v0.3.0` | `int3_0.3.0_x64-setup.exe`, `latest.json`, `SHA256SUMS` | local mode, Latest: Hermes v1.0.3 (Nous default plugins off), invite screen unless the server's mail works, Get Hermes whenever Hermes is gone. 0.2.1/0.2.2 self-update |
+| `launcher-v0.2.2` | `int3_0.2.2_x64-setup.exe`, `latest.json`, `SHA256SUMS` | local mode: Review tab for scope owners |
 | `launcher-v0.2.1` | `int3_0.2.1_x64-setup.exe`, `latest.json` | local mode: self-update, one-click Hermes install, onboarding off. 0.2.0 users reinstall once (0.2.0 has no updater) |
 | `launcher-v0.2.0` | `int3_0.2.0_x64-setup.exe` | local mode (`docs/PARTNER_GUIDE_LOCAL.md`): Store Hermes (`Hermes Agent.exe`), Get Hermes, gateway stop on launch, local-mode compat verdicts |
 | `launcher-v0.1.1` | `int3_0.1.1_x64-setup.exe` | hosted pilot (`docs/PARTNER_GUIDE_HOSTED.md` still links it; v0.2.0 is not yet tested against a hosted backend through the launcher) |
