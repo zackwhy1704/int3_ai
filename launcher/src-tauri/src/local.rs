@@ -13,11 +13,8 @@
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const TOKEN_KEY: &str = "INT3_BRAIN_TOKEN";
 pub const SAFE_ROOT_KEY: &str = "HERMES_WRITE_SAFE_ROOT";
@@ -92,8 +89,7 @@ pub fn resolve_desktop_home(var: &dyn Fn(&str) -> Option<String>, user_profile: 
 fn user_registry_env(name: &str) -> Option<String> {
     #[cfg(windows)]
     {
-        let out = Command::new("reg").args(["query", r"HKCU\Environment", "/v", name])
-            .creation_flags(CREATE_NO_WINDOW).output().ok()?;
+        let out = crate::cmd::run(Command::new("reg").args(["query", r"HKCU\Environment", "/v", name]), REG_TIMEOUT).ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         let line = text.lines().find(|l| l.trim_start().to_lowercase().starts_with(&name.to_lowercase()))?;
         let value = line.split("REG_").nth(1)?.split_once(char::is_whitespace)?.1.trim().to_string();
@@ -187,11 +183,6 @@ pub fn workspace(dirname: &str) -> PathBuf {
     PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(dirname)
 }
 
-fn hidden(cmd: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
 
 /// The value text `hermes config set` parses: JSON is valid YAML flow, so lists and mappings round-trip
 /// (config.py:3135-3147); scalars are written bare.
@@ -216,9 +207,8 @@ fn config_set_with(key: &str, value: &Value, force: bool) -> Result<(), String> 
         args.push("--force");
     }
     args.extend([key, literal.as_str()]);
-    let out = hidden(Command::new(hermes_cli()).args(&args).env("HERMES_HOME", hermes_home()))
-        .output()
-        .map_err(|e| format!("could not run Hermes's config command: {e}"))?;
+    let out = crate::cmd::run(Command::new(hermes_cli()).args(&args).env("HERMES_HOME", hermes_home()), CONFIG_TIMEOUT)
+        .map_err(|e| format!("Hermes's config command for {key}: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
@@ -251,9 +241,24 @@ pub fn effective_config(policy: &Value, model_is_local: bool) -> Map<String, Val
     config
 }
 
+/// Per-step limits for the commands a launch runs (each is killed with its children when it runs over).
+/// `hermes config set` is a Python start plus one YAML write: ~1-3 s; 30 s allows a cold first start.
+pub const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
+/// `hermes gateway stop` itself waits up to 10 s for the gateway (stop_verdict); 30 s in all.
+pub const GATEWAY_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+pub const TASKLIST_TIMEOUT: Duration = Duration::from_secs(10);
+pub const REG_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Does the Store build's CLI answer `--version` within `timeout`? (Part of "installed": hermes::assess.)
+/// HERMES_HOME is set as for every launcher call, so it reads the same home Desktop uses.
+pub fn cli_answers(timeout: Duration) -> bool {
+    crate::cmd::run(Command::new(hermes_cli()).arg("--version").env("HERMES_HOME", hermes_home()), timeout)
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 pub fn hermes_version() -> String {
-    hidden(Command::new(hermes_cli()).arg("--version").env("HERMES_HOME", hermes_home()))
-        .output()
+    crate::cmd::run(Command::new(hermes_cli()).arg("--version").env("HERMES_HOME", hermes_home()), crate::hermes::CLI_TIMEOUT)
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().chars().take(60).collect())
         .unwrap_or_default()
@@ -944,9 +949,8 @@ fn stop_verdict(exit_ok: bool, output: &str, alive: &[u32]) -> Result<(), String
 pub fn stop_gateway() -> Result<(), String> {
     let home = hermes_home();
     let mut pids = gateway_pids(&home);
-    let out = hidden(Command::new(hermes_cli()).args(["gateway", "stop"]).env("HERMES_HOME", &home))
-        .output()
-        .map_err(|e| format!("int3 couldn't run `hermes gateway stop`: {e}"))?;
+    let out = crate::cmd::run(Command::new(hermes_cli()).args(["gateway", "stop"]).env("HERMES_HOME", &home), GATEWAY_STOP_TIMEOUT)
+        .map_err(|e| format!("int3 couldn't stop Hermes's background process (`hermes gateway stop`: {e})"))?;
     pids.extend(gateway_pids(&home));
     pids.sort_unstable();
     pids.dedup();
@@ -955,8 +959,7 @@ pub fn stop_gateway() -> Result<(), String> {
         if pids.is_empty() {
             return Ok(vec![]);
         }
-        let list = hidden(Command::new("tasklist").args(["/FO", "CSV", "/NH"]))
-            .output()
+        let list = crate::cmd::run(Command::new("tasklist").args(["/FO", "CSV", "/NH"]), TASKLIST_TIMEOUT)
             .map_err(|e| format!("int3 couldn't check whether Hermes's background process stopped: {e}"))?;
         if !list.status.success() {
             return Err("int3 couldn't check whether Hermes's background process stopped.".into());

@@ -33,6 +33,11 @@ function untilHermesInstalled() {
           const ip = await invoke('install_progress').catch(() => null)
           if (ip && ip.running) followInstall()
         }
+        // The package is there but not usable yet (the Store is still writing it, or Hermes doesn't answer):
+        // not installed. Say so when int3 isn't following an install of its own.
+        if (p.installing && !installPoll) {
+          $('gethermes-wait').textContent = `Hermes is on this PC but not ready yet: ${p.why}. int3 carries on by itself once it is.`
+        }
         if (!p.os_supported) {
           $('gethermes-os').textContent = `Hermes Desktop needs Windows 11 (version 22H2 or later). This PC runs Windows build ${p.os_build}.`
           $('gethermes-os').hidden = false
@@ -204,6 +209,18 @@ function hermesReady() {
   return new Promise(resolve => { $('hermes-continue').onclick = () => resolve() })
 }
 
+// The Get Hermes screen as on first open (it may have been left in its "✓ installed" state).
+function resetGetHermes() {
+  $('hermes-ready').hidden = true
+  $('install-keepgoing').hidden = false
+  $('watch-store').hidden = false
+  $('install-panel').hidden = true
+  $('get-store-row').hidden = false
+  $('gethermes-wait').textContent = ''
+  followingInstall = false
+  show('gethermes')
+}
+
 // Launcher self-update (src-tauri/src/update.rs). Checked on start and before each launch; one click installs.
 let updateCheck = null
 function checkUpdate() {
@@ -276,9 +293,10 @@ async function refreshHermesLine() {
     const h = await call('hermes_status')
     $('get-hermes').hidden = h.found
     if (!h.found) {
-      line.textContent = h.os_supported
-        ? 'Hermes Desktop is not installed.'
-        : `Hermes Desktop needs Windows 11 (version 22H2 or later). This PC runs Windows build ${h.os_build}.`
+      // Not ready = not launchable: Launch stays disabled until hermes::assess says ready.
+      line.textContent = !h.os_supported
+        ? `Hermes Desktop needs Windows 11 (version 22H2 or later). This PC runs Windows build ${h.os_build}.`
+        : h.installing ? `Hermes isn't ready: ${h.why}.` : 'Hermes isn\'t ready: it isn\'t installed.'
       $('launch').disabled = true
       return
     }
@@ -307,11 +325,21 @@ async function enterApp() {
   }
 }
 
+// Each launch step as it starts (main.rs `step`): "Setting up Hermes… (step n of m): what".
+window.__TAURI__.event.listen('int3-launch-step', ev => {
+  const s = ev.payload || {}
+  const msg = $('launch-msg')
+  if (!$('launch').disabled) return // not launching (a late event)
+  msg.hidden = false
+  msg.className = 'notice'
+  msg.textContent = `Setting up Hermes… (step ${s.n} of ${s.m}): ${s.what}`
+})
+
 async function launch(restart) {
   const msg = $('launch-msg')
   msg.hidden = false
   msg.className = 'notice'
-  msg.textContent = 'Starting Hermes…'
+  msg.textContent = 'Setting up Hermes…'
   $('brain-msg').hidden = true // a new launch sets Hermes up again; the old check result no longer applies
   $('launch').disabled = true
   // Before each launch: is a newer int3 out? Shown, never blocking (at most 5 s).
@@ -337,6 +365,7 @@ async function launch(restart) {
     offerUpdate(msg)
   } finally {
     $('launch').disabled = false
+    refreshHermesLine() // Hermes may have stopped being ready: that disables Launch and offers Set up Hermes
   }
 }
 
@@ -673,38 +702,12 @@ window.addEventListener('DOMContentLoaded', async () => {
   $('have-invite').onclick = ev => { ev.preventDefault(); signinError(''); signinStep('invite') }
   $('use-email').onclick = ev => { ev.preventDefault(); signinError(''); signinStep('email') }
   $('launch').onclick = () => launch(false)
+  // Library → "Set up Hermes": back to the Get Hermes screen with its progress (or its Install button), and
+  // into the Library again only once Hermes is ready.
   $('get-hermes').onclick = async () => {
-    // Same helper as the Get Hermes screen; here the progress is one line under Hermes's status.
-    const line = $('hermes-line')
-    const button = $('get-hermes')
-    button.disabled = true
-    line.textContent = 'Installing Hermes from the Microsoft Store…'
-    try { await call('install_hermes') } catch (e) { line.textContent = message(e); button.disabled = false; return }
-    const poll = setInterval(async () => {
-      const h = await invoke('hermes_present').catch(() => ({}))
-      if (h.found) {
-        clearInterval(poll)
-        button.disabled = false
-        invoke('notify_hermes_installed').catch(() => {})
-        line.textContent = '✓ Hermes is installed'
-        setTimeout(refreshHermesLine, 3000)
-        return
-      }
-      const p = await invoke('install_progress').catch(() => null)
-      if (!p) return
-      const st = p.state
-      const outcome = st && st.outcome
-      if (outcome === 'failed' || outcome === 'unavailable' || p.orphaned) {
-        clearInterval(poll)
-        button.disabled = false
-        line.textContent = 'int3 couldn\'t install Hermes by itself, so the Microsoft Store is open: click Get or Install there.'
-        if (!p.orphaned) call('open_hermes_store').catch(() => {})
-        return
-      }
-      const step = ['Finding Hermes…', 'Downloading', 'Installing…'][currentStep(p)]
-      const more = currentStep(p) === 1 ? (st && st.view.stalled ? ' — the download seems stuck; open the Microsoft Store to check.' : (p.line ? `: ${p.line}` : '…')) : ''
-      line.textContent = `${step}${more} (${elapsedText(p.elapsed || 0)} so far)`
-    }, 2000)
+    resetGetHermes()
+    await untilHermesInstalled()
+    await enterApp()
   }
   $('get-store').onclick = () => installHermes()
   $('watch-store').onclick = () => call('open_store_downloads').catch(e => { $('gethermes-wait').textContent = message(e) })

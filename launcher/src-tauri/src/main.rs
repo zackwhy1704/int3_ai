@@ -7,6 +7,7 @@
 //! Manager. No brain content is stored anywhere by it.
 
 mod api;
+mod cmd;
 mod hermes;
 mod install;
 mod local;
@@ -244,26 +245,25 @@ fn install_progress() -> Value {
 
 /// "Try again" after a stall: stop the running helper and its winget (the whole process tree), then start
 /// a fresh one. The Store's own queue may still hold the item; winget picks it up again.
+/// Async with the waiting on a blocking thread: a synchronous Tauri command runs on the UI thread, and this
+/// one kills a process tree (10 s at most) and then waits up to 5 s for the lock.
 #[tauri::command]
-fn install_retry() -> Result<Value, Value> {
-    let dir = data_dir();
-    if let (true, Some(st)) = (install::running(&dir), install::read_state(&dir)) {
-        let mut kill = std::process::Command::new("taskkill");
-        kill.args(["/PID", &st.pid.to_string(), "/T", "/F"]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            kill.creation_flags(0x0800_0000);
-        }
-        let _ = kill.status();
-        for _ in 0..50 {
-            if !install::running(&dir) {
-                break;
+async fn install_retry() -> Result<Value, Value> {
+    blocking(|| {
+        let dir = data_dir();
+        if let (true, Some(st)) = (install::running(&dir), install::read_state(&dir)) {
+            let _ = cmd::run(std::process::Command::new("taskkill").args(["/PID", &st.pid.to_string(), "/T", "/F"]),
+                             std::time::Duration::from_secs(10));
+            for _ in 0..50 {
+                if !install::running(&dir) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-    }
-    install_hermes()
+        install_hermes()
+    })
+    .await?
 }
 
 /// The Store's own Downloads page, where the user can watch (or pause, or retry) the download.
@@ -288,42 +288,74 @@ pub const HELPER_ARG: &str = "--install-hermes";
 
 /// Is Hermes Desktop installed? No sign-in needed: the "Get Hermes" screen polls this every 3 s before
 /// sign-in. detect() runs a PowerShell MSIX query (~1 s), so it runs off the UI thread.
-#[tauri::command]
-async fn hermes_present() -> Result<Value, Value> {
-    let found = tauri::async_runtime::spawn_blocking(|| hermes::detect().map(|i| i.version))
-        .await
-        .map_err(|e| fail(e.to_string()))?;
-    let build = hermes::os_build();
-    Ok(json!({
-        "found": found.is_some(),
-        "version": found,
+/// Blocking work (external commands, file writes) on a blocking thread: never on the UI thread, never on the
+/// async workers the page's other calls need.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Value> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| fail(e.to_string()))
+}
+
+/// hermes::readiness as the page sees it: found (ready), or installing (the package is there, not usable
+/// yet, and why), plus the Windows build check.
+async fn readiness_json() -> Result<(Option<hermes::Install>, Value), Value> {
+    let (r, build) = blocking(|| (hermes::readiness(), hermes::os_build())).await?;
+    let (install, why) = match r {
+        hermes::Readiness::Ready(i) => (Some(i), None),
+        hermes::Readiness::NotReady(w) => (None, Some(w)),
+        hermes::Readiness::Absent => (None, None),
+    };
+    let v = json!({
+        "found": install.is_some(),
+        "version": install.as_ref().map(|i| i.version.clone()),
+        "installing": why.is_some(),
+        "why": why,
+        "download": HERMES_DOWNLOAD,
         "os_build": build,
         "os_supported": build.map_or(true, |b| b >= hermes::MSIX_MIN_BUILD),
-    }))
+    });
+    Ok((install, v))
+}
+
+/// Is Hermes Desktop installed AND ready (hermes::assess)? No sign-in needed: the "Get Hermes" screen polls
+/// this every 3 s before sign-in.
+#[tauri::command]
+async fn hermes_present() -> Result<Value, Value> {
+    Ok(readiness_json().await?.1)
 }
 
 #[tauri::command]
 async fn hermes_status(session: State<'_, Session>) -> Result<Value, Value> {
-    let Some(install) = hermes::detect() else {
-        let build = hermes::os_build();
-        return Ok(json!({
-            "found": false,
-            "download": HERMES_DOWNLOAD,
-            "os_build": build,
-            "os_supported": build.map_or(true, |b| b >= hermes::MSIX_MIN_BUILD),
-        }));
-    };
+    let (install, v) = readiness_json().await?;
+    let Some(install) = install else { return Ok(v) };
     let compat = session.authed(Method::GET, "/launcher/compat", None).await.map_err(err)?;
     let policy = hermes::policy(&install, &compat);
-    Ok(json!({"found": true, "version": install.version, "policy": policy, "running": hermes::running(&install)}))
+    let running = blocking(move || hermes::running(&install)).await?;
+    Ok(json!({"found": true, "version": v["version"], "policy": policy, "running": running}))
+}
+
+/// "Setting up Hermes… (step n of m)": the page shows each launch step as it starts.
+fn step(app: &tauri::AppHandle, n: u32, m: u32, what: &str) {
+    use tauri::Emitter;
+    let _ = app.emit("int3-launch-step", json!({"n": n, "m": m, "what": what}));
+}
+
+/// The first launch step: Hermes must be ready (installed AND answering), else a plain message.
+async fn ready_install() -> Result<hermes::Install, Value> {
+    match blocking(hermes::readiness).await? {
+        hermes::Readiness::Ready(i) => Ok(i),
+        hermes::Readiness::NotReady(why) => Err(fail(format!("Hermes isn't ready yet: {why}. Click Set up Hermes to follow it."))),
+        hermes::Readiness::Absent => Err(fail("Hermes isn't installed. Click Set up Hermes.")),
+    }
 }
 
 /// Launch: refuse early (no Hermes, blocked version, a connections.json we cannot write safely,
 /// or a running Hermes the user has not agreed to restart), THEN mint the desktop token, write it
 /// into every Hermes userData folder, and start Hermes.
 #[tauri::command]
-async fn launch(session: State<'_, Session>, restart: bool) -> Result<Value, Value> {
-    let install = hermes::detect().ok_or_else(|| fail(format!("Hermes Desktop is not installed. Get it from {HERMES_DOWNLOAD}")))?;
+async fn launch(app: tauri::AppHandle, session: State<'_, Session>, restart: bool) -> Result<Value, Value> {
+    const M: u32 = 4;
+    step(&app, 1, M, "Checking Hermes");
+    let install = ready_install().await?;
+    step(&app, 2, M, "Checking this Hermes version with int3");
     let compat = session.authed(Method::GET, "/launcher/compat", None).await.map_err(err)?;
     let policy = hermes::policy(&install, &compat);
     if policy.state == "blocked" {
@@ -335,11 +367,13 @@ async fn launch(session: State<'_, Session>, restart: bool) -> Result<Value, Val
         registry::merge_signout(text.as_deref()).map_err(|e| fail(e.to_string()))?; // readability pre-check only
         existing.push(text);
     }
-    let running = hermes::running(&install);
+    let probe = install.clone();
+    let running = blocking(move || hermes::running(&probe)).await?;
     if running && !restart {
         return Ok(json!({"needs_restart": true}));
     }
 
+    step(&app, 3, M, "Connecting Hermes to int3");
     let me = session.authed(Method::GET, "/launcher/me", None).await.map_err(err)?;
     let grant = session.authed(Method::POST, "/launcher/launch", None).await.map_err(err)?;
     let id = format!("cb-{}-{}", me["tenant"]["id"].as_str().unwrap_or("t"), me["user"]["id"].as_str().unwrap_or("u"));
@@ -353,10 +387,15 @@ async fn launch(session: State<'_, Session>, restart: bool) -> Result<Value, Val
         let merged = registry::merge_launch(text.as_deref(), entry.clone()).map_err(|e| fail(e.to_string()))?;
         registry::write_atomic(dir, &merged).map_err(|e| fail(format!("cannot write {}: {e}", dir.display())))?;
     }
-    if running {
-        hermes::stop(&install);
-    }
-    hermes::start(&install).map_err(|e| fail(format!("could not start Hermes: {e}")))?;
+    step(&app, 4, M, "Starting Hermes");
+    blocking(move || {
+        if running {
+            hermes::stop(&install);
+        }
+        hermes::start(&install)
+    })
+    .await?
+    .map_err(|e| fail(format!("could not start Hermes: {e}")))?;
     Ok(json!({
         "launched": true,
         "label": grant["backend"]["label"],
@@ -372,34 +411,52 @@ async fn launch(session: State<'_, Session>, restart: bool) -> Result<Value, Val
 /// says, and only on a good verdict write the brain token and start Hermes (docs/LOCAL_MODE_DESIGN.md).
 #[tauri::command]
 async fn launch_local(app: tauri::AppHandle, session: State<'_, Session>, restart: bool) -> Result<Value, Value> {
-    let install = hermes::detect().ok_or_else(|| fail(format!("Hermes Desktop is not installed. Get it from {HERMES_DOWNLOAD}")))?;
+    // Six steps, each shown on the page as it starts. Every external command in them has its own limit
+    // (cmd.rs; hermes.rs and local.rs name each one), every blocking step runs on a blocking thread, and any
+    // failure ends the launch with a plain message. The brain token is written last, only after a good
+    // verdict, so a failed launch never leaves a half-configured Hermes connected.
+    const M: u32 = 6;
+    step(&app, 1, M, "Checking Hermes");
+    let install = ready_install().await?;
     local::set_registry_dirs(install.user_data_dirs.clone()); // the report checks connections.json for Hermes Cloud
     // The local-mode verdict for this build (compat `mode` is local here): blocked refuses before anything changes.
+    step(&app, 2, M, "Checking this Hermes version with int3");
     let compat = session.authed(Method::GET, "/launcher/compat", None).await.map_err(err)?;
     let version = hermes::policy(&install, &compat);
     if version.state == "blocked" {
         return Err(fail(version.message));
     }
-    let running = hermes::running(&install);
+    let probe = install.clone();
+    let running = blocking(move || hermes::running(&probe)).await?;
     if running && !restart {
         return Ok(json!({"needs_restart": true}));
     }
     let policy = session.authed(Method::GET, "/launcher/local/policy", None).await.map_err(err)?;
     let me = session.authed(Method::GET, "/launcher/me", None).await.map_err(err)?;
-    if running {
-        hermes::stop(&install);
-    }
     // Always, even with no window open: Desktop's agent backend (the gateway) outlives the window and keeps
     // the brain token and config it loaded. Desktop starts a fresh one that reads what we write next. Not
     // confirmed stopped = stop here: nothing written, no token minted.
-    local::stop_gateway().map_err(fail)?;
-    let (workspace, synced) = local::apply(&policy, &me["brains"]).map_err(fail)?;
+    step(&app, 3, M, "Stopping Hermes's background process");
+    let stopping = install.clone();
+    blocking(move || {
+        if running {
+            hermes::stop(&stopping);
+        }
+        local::stop_gateway()
+    })
+    .await?
+    .map_err(fail)?;
+    step(&app, 4, M, "Applying your company's settings");
+    let brains = me["brains"].clone();
+    let applied = policy.clone();
+    let (workspace, synced) = blocking(move || local::apply(&applied, &brains)).await?.map_err(fail)?;
     if synced {
         return Err(fail(format!(
             "{} is inside a synced folder (OneDrive or similar). int3 keeps the assistant's files out of synced folders.",
             workspace.display()
         )));
     }
+    step(&app, 5, M, "Checking the setup with int3");
     let mcp_name = policy["mcp_server_name"].as_str().unwrap_or("int3_brain").to_string();
     let verdict = report_posture(&session, &mcp_name, synced, &install.version).await?;
     if verdict["signed_out"] == true {
@@ -410,9 +467,11 @@ async fn launch_local(app: tauri::AppHandle, session: State<'_, Session>, restar
         local::set_token(None).map_err(fail)?;
         return Err(fail(format!("int3 couldn't set up Hermes safely: {}", join_reasons(&verdict))));
     }
+    step(&app, 6, M, "Starting Hermes");
     let grant = session.authed(Method::POST, "/launcher/local/launch", None).await.map_err(err)?;
     local::set_token(grant["brain_token"].as_str()).map_err(fail)?;
-    hermes::start(&install).map_err(|e| fail(format!("could not start Hermes: {e}")))?;
+    let starting = install.clone();
+    blocking(move || hermes::start(&starting)).await?.map_err(|e| fail(format!("could not start Hermes: {e}")))?;
     start_watch(app, mcp_name, install.version.clone());
     Ok(json!({
         "launched": true,
@@ -435,8 +494,10 @@ async fn forget_device(session: &Session) {
 /// Every posture report carries the Hermes version: the CLI's version line and the installed package's
 /// version (what record-build and the server's `unrecorded-versions` key on).
 async fn report_posture(session: &Session, mcp_name: &str, synced: bool, package_version: &str) -> Result<Value, Value> {
-    let body = json!({"hermes_version": local::hermes_version(), "package_version": package_version,
-                      "report": local::report(mcp_name, synced)});
+    let (name, version) = (mcp_name.to_string(), package_version.to_string());
+    // `hermes --version` (15 s at most) and the file reads: off the async workers.
+    let body = blocking(move || json!({"hermes_version": local::hermes_version(), "package_version": version,
+                                       "report": local::report(&name, synced)})).await?;
     session.authed(Method::POST, "/launcher/local/posture", Some(body)).await.map_err(err)
 }
 
@@ -606,7 +667,7 @@ async fn sign_out(session: State<'_, Session>) -> Result<Value, Value> {
     // Local mode: the brain token leaves this PC with the session (the server revoked it already).
     let _ = local::set_token(None);
     let mut cleaned = 0;
-    if let Some(install) = hermes::detect() {
+    if let Some(install) = blocking(hermes::detect).await? {
         for dir in &install.user_data_dirs {
             let text = registry::read(dir).map_err(|e| fail(e.to_string()))?;
             if let Some(merged) = registry::merge_signout(text.as_deref()).map_err(|e| fail(e.to_string()))? {
@@ -637,6 +698,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{load_home, load_server, pick_server, save_server};
+
+    /// A launch step that hangs runs on a blocking thread (`blocking`): other work, standing in for the page's
+    /// other calls and repaints, carries on meanwhile, and the hung command itself ends as a timeout error.
+    #[test]
+    fn a_hung_launch_step_is_a_timeout_and_nothing_else_waits_for_it() {
+        use std::time::{Duration, Instant};
+        tauri::async_runtime::block_on(async {
+            let t = Instant::now();
+            let hung = tauri::async_runtime::spawn(super::blocking(|| {
+                let mut c = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+                if cfg!(windows) { c.args(["-n", "30", "127.0.0.1"]); } else { c.arg("30"); }
+                crate::cmd::run(&mut c, Duration::from_secs(2))
+            }));
+            // meanwhile: another command answers at once
+            let other = tauri::async_runtime::spawn(async { "answered" });
+            assert_eq!(other.await.unwrap(), "answered");
+            assert!(t.elapsed() < Duration::from_millis(1500), "the other call waited {:?} for the hung step", t.elapsed());
+            let r = hung.await.unwrap().unwrap();
+            assert_eq!(r.unwrap_err(), crate::cmd::RunError::Timeout(Duration::from_secs(2)));
+            assert!(t.elapsed() < Duration::from_secs(10), "the hung step ended after {:?}", t.elapsed());
+        });
+    }
 
     #[test]
     fn email_sign_in_server_precedence_and_only_secure_origins() {

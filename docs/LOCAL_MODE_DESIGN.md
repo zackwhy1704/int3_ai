@@ -688,6 +688,30 @@ fixed in the launcher:
   process tree, starts a fresh one). If winget prints no numbers at all for 120 s the page says so and
   points at the Store's Downloads page instead of claiming a stall. Done → a Windows notification and an
   explicit "✓ Hermes is installed" before sign-in.
+  Observed on 2026-12-13 (Hermes Agent v1.0.3, package 2026.8299.1770.0, winget v1.30.320, two fresh
+  installs of ~3 GB in 2 min 17 s and 2 min 46 s): winget printed "Starting package install..." and then
+  nothing until "Successfully installed": no percentage and no sizes. So the Downloading step shows
+  "The Store isn't reporting progress" after 120 s, not numbers.
+- **"Installed" means ready (launcher `hermes.rs` `assess`, 2026-12-13):** the package's Get-AppxPackage
+  Status is `Ok`, its InstallLocation and `Hermes Agent.exe` exist, AND the Store build's CLI alias
+  (`%LOCALAPPDATA%\Microsoft\WindowsApps\hermes.exe`) answers `--version` within 15 s. `hermes_present`
+  (Get Hermes), `hermes_status` (Library), Launch and the install helper's confirmation all use it, so Get
+  Hermes stays (with its progress) until then, and the Library disables Launch with "Hermes isn't ready" and
+  a Set up Hermes button back to that screen. The `--version` answer is remembered per package version so
+  the 3 s poll doesn't start Hermes's CLI each time. Not using the Store's install item (AppInstallManager:
+  Microsoft-only capability, above). Sampled every second on this PC, a first install showed the package
+  going from absent straight to Ok with its folder, exe and alias; the in-between state the bug report saw
+  was not reproduced here, so the check covers each part separately.
+- **Launch never waits forever (launcher `cmd.rs`):** every external command runs hidden, with no stdin
+  and a limit, after which it and its children are killed (`taskkill /T /F`) and the launch ends with a
+  plain message: the MSIX query 20 s, `hermes --version` 15 s, each `hermes config set` 30 s,
+  `hermes gateway stop` 30 s (then up to 15 s of checks, 10 s per `tasklist`), `taskkill` 10 s, `reg
+  query` 5 s; HTTP calls 20 s (api.rs). All of it runs on blocking threads, not the UI thread or the async
+  workers the page's other calls use. The page shows "Setting up Hermes… (step n of m): what" for each step
+  (local mode: 6 steps; hosted: 4), and Launch is clickable again after any failure. The brain token is
+  still written last, after a good verdict, so a failed launch leaves no connected half-setup. Measured on
+  this PC before the change: a first launch ran ~17 Hermes CLI calls (1–5 s each) in ~52 s, all under one
+  unchanging "Starting Hermes…".
 - **Logging:** `%APPDATA%\int3\install.log` holds the time, the exit code and winget's first output line,
   with the profile path and user name removed.
 - **Why not Nous's `install.ps1`:** `scripts/install.ps1:1` is "git checkout + venv + hermes command on

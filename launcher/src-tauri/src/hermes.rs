@@ -15,10 +15,6 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone)]
 pub enum Kind {
@@ -42,11 +38,6 @@ pub struct Policy {
     pub message: String,
 }
 
-fn hidden(cmd: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
 
 /// The official Hermes MSIX requires Windows 11 22H2 (build 22621): v0.22.6
 /// apps/desktop/BUILDING.md:14, website/docs/getting-started/platform-support.md:20.
@@ -54,13 +45,12 @@ pub const MSIX_MIN_BUILD: u32 = 22621;
 
 /// This PC's Windows build number (CurrentBuildNumber), or None if it cannot be read.
 pub fn os_build() -> Option<u32> {
-    let out = hidden(Command::new("reg").args([
+    let out = crate::cmd::run(Command::new("reg").args([
         "query",
         r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
         "/v",
         "CurrentBuildNumber",
-    ]))
-    .output()
+    ]), std::time::Duration::from_secs(5))
     .ok()?;
     parse_build(&String::from_utf8_lossy(&out.stdout))
 }
@@ -75,7 +65,81 @@ fn parse_build(reg_output: &str) -> Option<u32> {
         .ok()
 }
 
+/// Hermes Desktop, only once it is READY: see `readiness`. Everything that needs Hermes (Get Hermes, the
+/// Library, Launch, the install helper's confirmation) goes through here.
 pub fn detect() -> Option<Install> {
+    match readiness() {
+        Readiness::Ready(i) => Some(i),
+        _ => None,
+    }
+}
+
+/// Where the Store package is: absent, present but not usable yet (why), or ready.
+#[derive(Debug, Clone)]
+pub enum Readiness {
+    Absent,
+    NotReady(String),
+    Ready(Install),
+}
+
+/// What MSIX_QUERY reports about the package.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub family: String,
+    pub app_id: String,
+    /// Get-AppxPackage's Status (Ok, Staged, Modified, Tampered, LicenseIssue, …)
+    pub status: String,
+    /// InstallLocation exists on disk
+    pub location: bool,
+    /// the Desktop's executable exists in it
+    pub exe: bool,
+}
+
+/// "Installed" means usable, not merely registered: the package's Status is Ok, its folder and Desktop
+/// executable exist, AND the Store build's CLI alias answers `--version` within 15 s (`cli_answers`). A
+/// package the Store is still writing is listed by Get-AppxPackage before then (seen 2026-12-13), which is how
+/// int3 let a user past Get Hermes to a Launch that could not work.
+pub fn assess(pkg: Option<Package>, cli_answers: impl FnOnce() -> bool) -> Readiness {
+    let Some(p) = pkg else { return Readiness::Absent };
+    if !p.status.eq_ignore_ascii_case("ok") {
+        return Readiness::NotReady(format!("the Microsoft Store is still installing it (package status: {})", p.status));
+    }
+    if !p.location || !p.exe {
+        return Readiness::NotReady("the Microsoft Store is still writing its files".into());
+    }
+    if !cli_answers() {
+        return Readiness::NotReady("Hermes doesn't answer yet".into());
+    }
+    let install = Install { user_data_dirs: msix_user_data_dirs(&p.family), kind: Kind::Msix { family: p.family, app_id: p.app_id }, version: p.version };
+    Readiness::Ready(install)
+}
+
+/// The package version whose CLI already answered, so the 3 s Get Hermes poll does not start Hermes's CLI
+/// every time. Cleared whenever the package is not ready.
+static VERIFIED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn readiness() -> Readiness {
+    if let Some(i) = dev_install() {
+        return Readiness::Ready(i);
+    }
+    let pkg = query_package();
+    let known = pkg.as_ref().map(|p| p.version.clone());
+    let cached = known.is_some() && VERIFIED.lock().map(|v| *v == known).unwrap_or(false);
+    let r = assess(pkg, || cached || crate::local::cli_answers(CLI_TIMEOUT));
+    if let Ok(mut v) = VERIFIED.lock() {
+        *v = if matches!(r, Readiness::Ready(_)) { known } else { None };
+    }
+    r
+}
+
+/// The `--version` answer the readiness check waits for.
+pub const CLI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// Get-AppxPackage through PowerShell: ~1 s normally; 20 s is the most it may take.
+const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn dev_install() -> Option<Install> {
     if let Ok(exe) = std::env::var("CB_LAUNCHER_HERMES_EXE") {
         let dir = std::env::var("CB_LAUNCHER_USER_DATA_DIR").ok()?;
         let args = std::env::var("CB_LAUNCHER_HERMES_ARGS_JSON")
@@ -89,7 +153,7 @@ pub fn detect() -> Option<Install> {
             user_data_dirs: vec![PathBuf::from(dir)],
         });
     }
-    detect_msix()
+    None
 }
 
 const MSIX_QUERY: &str = r#"
@@ -97,19 +161,20 @@ $p = Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object {
   ($_.Name -like 'NousResearch.Hermes*') -or ($_.Name -eq 'NousResearchInc.HermesAgent') -or
   (($_.Name -like '*Hermes*') -and ($_.Publisher -like '*Nous Research*')) } | Select-Object -First 1
 if ($p) {
-  $app = (Get-AppxPackageManifest $p).Package.Applications.Application | Select-Object -First 1
-  [pscustomobject]@{ name = $p.Name; version = $p.Version.ToString(); family = $p.PackageFamilyName; app_id = $app.Id } | ConvertTo-Json -Compress
+  $app = $null
+  try { $app = (Get-AppxPackageManifest $p).Package.Applications.Application | Select-Object -First 1 } catch {}
+  $loc = $p.InstallLocation
+  $there = [bool]($loc -and (Test-Path -LiteralPath $loc))
+  $exe = $false
+  if ($there) { foreach ($n in 'Hermes Agent.exe', 'Hermes.exe') { if (Get-ChildItem -LiteralPath $loc -Recurse -Depth 3 -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1) { $exe = $true } } }
+  [pscustomobject]@{ name = $p.Name; version = $p.Version.ToString(); family = $p.PackageFamilyName;
+    app_id = $(if ($app) { [string]$app.Id } else { 'App' }); status = [string]$p.Status; location = $there; exe = $exe } | ConvertTo-Json -Compress
 }"#;
 
-fn detect_msix() -> Option<Install> {
-    let out = hidden(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", MSIX_QUERY]))
-        .output()
-        .ok()?;
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    let family = v["family"].as_str()?.to_string();
-    let app_id = v["app_id"].as_str().unwrap_or("App").to_string();
-    let version = v["version"].as_str().unwrap_or_default().to_string();
-    Some(Install { user_data_dirs: msix_user_data_dirs(&family), kind: Kind::Msix { family, app_id }, version })
+/// The Store package as Get-AppxPackage sees it (None: not there, or the query failed or timed out).
+fn query_package() -> Option<Package> {
+    let out = crate::cmd::run(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", MSIX_QUERY]), QUERY_TIMEOUT).ok()?;
+    serde_json::from_slice(&out.stdout).ok()
 }
 
 /// connect-desktop.ps1:194-218: the Electron userData folder is the productName (Hermes / Hermes
@@ -194,8 +259,7 @@ pub fn running(install: &Install) -> bool {
     if !matches!(install.kind, Kind::Msix { .. }) {
         return false;
     }
-    hidden(Command::new("tasklist").args(["/FO", "CSV", "/NH"]))
-        .output()
+    crate::cmd::run(Command::new("tasklist").args(["/FO", "CSV", "/NH"]), std::time::Duration::from_secs(10))
         .map(|o| lists_packaged_hermes(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or(false)
 }
@@ -205,7 +269,7 @@ pub fn running(install: &Install) -> bool {
 pub fn stop(install: &Install) {
     if matches!(install.kind, Kind::Msix { .. }) {
         for image in PACKAGED_IMAGES {
-            let _ = hidden(Command::new("taskkill").args(["/IM", image])).status();
+            let _ = crate::cmd::run(Command::new("taskkill").args(["/IM", image]), std::time::Duration::from_secs(10));
         }
         for _ in 0..15 {
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -250,6 +314,47 @@ mod tests {
         assert!(!lists_packaged_hermes("\"python.exe\",\"5\",\"Console\",\"1\",\"1 K\"\r\nINFO: No tasks are running"));
     }
     use serde_json::json;
+
+    fn pkg(status: &str, location: bool, exe: bool) -> Package {
+        Package { name: "NousResearchInc.HermesAgent".into(), version: "2026.8299.1770.0".into(),
+                  family: "NousResearchInc.HermesAgent_x".into(), app_id: "App".into(), status: status.into(), location, exe }
+    }
+
+    #[test]
+    fn a_staged_or_incomplete_package_is_not_installed() {
+        let not_asked = || -> bool { panic!("the CLI must not even be tried on a package that isn't Ok") };
+        // what Get-AppxPackage can show while the Store is still at work
+        for status in ["Staged", "Servicing", "Modified", "LicenseIssue", "PackageOffline", "DeploymentInProgress"] {
+            match assess(Some(pkg(status, true, true)), not_asked) {
+                Readiness::NotReady(why) => assert!(why.contains(status), "{why}"),
+                other => panic!("{status}: {other:?}"),
+            }
+        }
+        assert!(matches!(assess(Some(pkg("Ok", false, false)), not_asked), Readiness::NotReady(_)), "folder not there yet");
+        assert!(matches!(assess(Some(pkg("Ok", true, false)), not_asked), Readiness::NotReady(_)), "Hermes Agent.exe not written yet");
+        assert!(matches!(assess(Some(pkg("Ok", true, true)), || false), Readiness::NotReady(_)), "the CLI did not answer in 15 s");
+        assert!(matches!(assess(None, not_asked), Readiness::Absent));
+    }
+
+    #[test]
+    fn ok_with_its_files_and_an_answering_cli_is_installed() {
+        match assess(Some(pkg("Ok", true, true)), || true) {
+            Readiness::Ready(i) => {
+                assert_eq!(i.version, "2026.8299.1770.0");
+                assert!(matches!(i.kind, Kind::Msix { ref family, .. } if family == "NousResearchInc.HermesAgent_x"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Get-AppxPackage's casing is not a reason to refuse
+        assert!(matches!(assess(Some(pkg("ok", true, true)), || true), Readiness::Ready(_)));
+    }
+
+    #[test]
+    fn the_package_query_output_is_read() {
+        let line = r#"{"name":"NousResearchInc.HermesAgent","version":"2026.8299.1770.0","family":"F","app_id":"App","status":"Ok","location":true,"exe":true}"#;
+        let p: Package = serde_json::from_str(line).unwrap();
+        assert_eq!(p, Package { family: "F".into(), ..pkg("Ok", true, true) });
+    }
 
     fn install(version: &str) -> Install {
         Install { kind: Kind::Dev { exe: "x".into(), args: vec![], cwd: None }, version: version.into(), user_data_dirs: vec![] }
