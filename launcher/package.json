@@ -6,7 +6,7 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "test": "cd src-tauri && cargo test"
+    "test": "node ui/test_app.mjs && cd src-tauri && cargo test"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.1"

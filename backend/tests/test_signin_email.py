@@ -495,3 +495,56 @@ def test_add_user_enforces_the_tenants_domains_and_the_new_person_can_sign_in(cl
         with admin_tenant_conn("brindlewood", vector=False) as t:
             t.execute("DELETE FROM memberships WHERE user_id = 'new-starter'")
             t.execute("DELETE FROM users WHERE id = 'new-starter'")
+
+
+# ── the server-wide "email sign-in available" flag (the launcher's first screen) ─────────────────────────
+
+AVAILABLE = "/launcher/auth/email/available"
+
+
+def _available(client):
+    signin.forget_available()
+    r = client.get(AVAILABLE)
+    assert r.status_code == 200
+    assert "public" in r.headers["cache-control"] and "max-age" in r.headers["cache-control"]
+    assert set(r.json()) == {"email_signin_available"}, "the flag and nothing else: no tenant, user or email"
+    return r.json()["email_signin_available"]
+
+
+def test_email_signin_is_available_only_when_mail_is_configured_and_sending(client, outbox, monkeypatch):
+    monkeypatch.setattr(config, "MAIL_SMTP_HOST", "mail.example")
+    monkeypatch.setattr(config, "MAIL_FROM", "int3 <signin@example.com>")
+    assert _available(client) is True, "configured, nothing sent yet: available"
+    for host, sender in (("", "int3 <signin@example.com>"), ("mail.example", "")):
+        monkeypatch.setattr(config, "MAIL_SMTP_HOST", host)
+        monkeypatch.setattr(config, "MAIL_FROM", sender)
+        assert _available(client) is False, "MAIL_* missing: not available"
+    monkeypatch.setattr(config, "MAIL_SMTP_HOST", "mail.example")
+    monkeypatch.setattr(config, "MAIL_FROM", "int3 <signin@example.com>")
+    with _control() as c:
+        signin.audit(c, "send_failed", detail="refused")
+    assert _available(client) is False, "the latest send failed"
+    with _control() as c:
+        signin.audit(c, "sent")
+    assert _available(client) is True, "a later send went out"
+    for detail in ("breaker", "queue_full"):
+        with _control() as c:
+            signin.audit(c, "rate_limited", detail=detail)
+        assert _available(client) is False, f"the sender is held back ({detail})"
+    with _control() as c:
+        signin.audit(c, "rate_limited", detail="email_hour")  # one email's own limit says nothing about mail
+        c.execute("UPDATE signin_audit SET at = at - interval '16 minutes'")
+    assert _available(client) is True, "old failures are forgotten, so the flag comes back by itself"
+    monkeypatch.setattr(signin.SENDER, "pending", lambda: config.SIGNIN_SEND_QUEUE_MAX)
+    assert _available(client) is False, "a full send queue"
+
+
+def test_email_available_is_cached_and_needs_no_sign_in(client, outbox, monkeypatch):
+    monkeypatch.setattr(config, "MAIL_SMTP_HOST", "mail.example")
+    monkeypatch.setattr(config, "MAIL_FROM", "int3 <signin@example.com>")
+    assert _available(client) is True
+    with _control() as c:
+        signin.audit(c, "send_failed", detail="refused")
+    assert client.get(AVAILABLE).json()["email_signin_available"] is True, "cached for a while"
+    signin.forget_available()
+    assert client.get(AVAILABLE).json()["email_signin_available"] is False

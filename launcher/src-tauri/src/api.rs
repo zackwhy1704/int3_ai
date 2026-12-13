@@ -63,6 +63,11 @@ pub const MSG_CODE_FORMAT: &str = "Enter the 6-digit code from the email.";
 pub const MSG_NO_CHALLENGE: &str = "Send a code first.";
 
 /// The message for a failed `email/start` or `email/verify` answer (status + JSON body).
+/// The flag from GET /launcher/auth/email/available: only an explicit `true` counts.
+pub fn email_flag(body: &Value) -> bool {
+    body["email_signin_available"].as_bool() == Some(true)
+}
+
 pub fn email_error(status: u16, body: &Value) -> String {
     match status {
         401 => match body["attempts_left"].as_u64() {
@@ -165,6 +170,17 @@ impl Session {
         Ok((status, resp.json().await.unwrap_or(Value::Null)))
     }
 
+    /// The server's public `email_signin_available` flag (mail configured and its sender healthy). Any failure
+    /// (offline, an older server without the route, a slow answer) is "no": the launcher then opens on the
+    /// invite screen, which always works.
+    pub async fn email_signin_available(&self, server: &str) -> bool {
+        let req = self.http.get(format!("{server}/launcher/auth/email/available")).timeout(std::time::Duration::from_secs(5));
+        match req.send().await {
+            Ok(r) if r.status().is_success() => r.json::<Value>().await.map_or(false, |v| email_flag(&v)),
+            _ => false,
+        }
+    }
+
     /// M6: ask `server` to email a sign-in code. The answer is the same whether or not the email is an int3
     /// user's; the challenge id stays in this process. Returns {expires_in, resend_after} for the page.
     pub async fn email_start(&self, server: &str, email: &str, device_label: &str) -> Result<Value, String> {
@@ -261,9 +277,40 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_code, email_error, is_secure_url, parse_invite, MSG_CODE_DEAD, MSG_RATE_LIMITED};
-    use serde_json::json;
+    use super::{clean_code, email_error, email_flag, is_secure_url, parse_invite, Session, MSG_CODE_DEAD, MSG_RATE_LIMITED};
+    use serde_json::{json, Value};
     use url::Url;
+
+    /// One-shot HTTP server on loopback answering every request with `status` and `body`.
+    fn serve_once(status: &'static str, body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn email_sign_in_shows_only_on_an_explicit_true_from_the_server() {
+        assert!(email_flag(&json!({"email_signin_available": true})));
+        for v in [json!({"email_signin_available": false}), json!({"email_signin_available": "true"}), json!({}), Value::Null] {
+            assert!(!email_flag(&v), "{v}");
+        }
+        let s = Session::new(None);
+        let ask = |server: String| tauri::async_runtime::block_on(s.email_signin_available(&server));
+        assert!(ask(serve_once("200 OK", r#"{"email_signin_available": true}"#)));
+        assert!(!ask(serve_once("200 OK", r#"{"email_signin_available": false}"#)));
+        assert!(!ask(serve_once("404 Not Found", r#"{"detail": "Not Found"}"#)), "an older server without the route");
+        assert!(!ask(serve_once("200 OK", "not json")));
+        let closed = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+        assert!(!ask(closed), "server unreachable");
+    }
 
     #[test]
     fn email_sign_in_errors_are_plain_and_count_down() {

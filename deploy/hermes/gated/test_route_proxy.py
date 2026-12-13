@@ -119,7 +119,7 @@ HOSTED_EDGE = Path(__file__).with_name("launcher-edge.allowlist")
 LOCAL_EDGE = Path(__file__).with_name("launcher-edge-local.allowlist")
 ROUTES_PY = Path(__file__).resolve().parents[3] / "backend" / "app" / "launcher" / "routes.py"
 
-SHARED = [("GET", "/launcher/healthz"), ("POST", "/launcher/auth/email/start"), ("POST", "/launcher/auth/email/verify"),
+SHARED = [("GET", "/launcher/healthz"), ("GET", "/launcher/auth/email/available"), ("POST", "/launcher/auth/email/start"), ("POST", "/launcher/auth/email/verify"),
           ("POST", "/launcher/auth/invite"), ("POST", "/launcher/auth/refresh"),
           ("POST", "/launcher/auth/revoke"), ("GET", "/launcher/devices"), ("POST", "/launcher/devices/d1/revoke"),
           ("GET", "/launcher/me"), ("GET", "/launcher/compat")]

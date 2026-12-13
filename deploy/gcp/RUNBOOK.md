@@ -160,14 +160,14 @@ Evaluation, `docs/CODE_SIGNING.md`), with a `SHA256SUMS` asset and the SHA-256 i
   reinstalls once.
 - **A hosted-only launcher release** would also become "latest" and reach local-mode users. Release only
   builds that work for both.
-- **Launcher 0.3.0 (M6 email sign-in): do not release it yet.** Release it only when BOTH are true:
-  - at least one tenant has `email_code` in `set-signin-methods`;
-  - mail is configured on the VM (the `MAIL_*` settings, "Signing in" below) and a code has been seen to
-    arrive.
-
-  Self-update would otherwise move every tester to 0.3.0. That puts the email screen first for people
-  whose tenant is invite-only, or whose codes can't be sent. The invite link still works, but it sits
-  behind **Have an invite link?**. Nothing in the release script checks this, so check by hand.
+- **Launcher 0.3.0 (M6 email sign-in): released, hold lifted (2026-12-13).** It is safe for invite-only
+  testers. The launcher opens on the **invite** screen unless the server's public flag
+  `GET /launcher/auth/email/available` says `email_signin_available: true`. That flag means mail is
+  configured (`MAIL_SMTP_HOST`, `MAIL_FROM`) and the sender is healthy (queue not full; no send failure,
+  breaker or full queue in the last 15 minutes). The flag is server-wide, says nothing about any tenant or
+  email, and is cached for 60 s. No known server, an older server, or no answer also means the invite
+  screen. Email first (with **Have an invite link?**) appears only on a server where codes really go out.
+  Before switching `email_code` on for a tenant, still check that a code arrives.
 
 | Tag | Asset | For |
 |---|---|---|
@@ -328,12 +328,12 @@ decrypted**: never delete that secret. Hermes volumes: untar into `hermes-home-i
 
 ## Signing in (M6: email codes; built, not deployed)
 
-Launchers from 0.3.0 sign in with a work email and a 6-digit code, and keep invites behind **Have an invite
-link?**. The design is in `docs/M6_SIGNIN_DESIGN.md`; the partner-facing steps are in
+Launchers from 0.3.0 sign in with a work email and a 6-digit code when the server's mail works, and keep
+invites behind **Have an invite link?**. Otherwise they open on the invite screen. The design is in `docs/M6_SIGNIN_DESIGN.md`; the partner-facing steps are in
 `docs/PARTNER_GUIDE_LOCAL.md` "Signing in".
 
-**Launcher 0.3.0 is not released.** It waits for a tenant with `email_code` AND configured mail ("Installer"
-above).
+**Launcher 0.3.0 is released** and opens on the invite screen while this server has no working mail
+(`email_signin_available` false; "Installer" above). Email sign-in shows only once mail works.
 
 **Default: invites only.** Every tenant is `{invite}`, including the ones that existed before control v10.
 Email codes are on for a tenant only after an operator switches them on. Until a mail provider is

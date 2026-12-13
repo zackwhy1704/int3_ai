@@ -217,6 +217,7 @@ function hermesReady() {
 
 // The Get Hermes screen as on first open (it may have been left in its "✓ installed" state).
 function resetGetHermes() {
+  $('hermes-continue').textContent = 'Back to the Library' // only reached from the Library: already signed in
   $('hermes-ready').hidden = true
   $('install-keepgoing').hidden = false
   $('watch-store').hidden = false
@@ -343,7 +344,48 @@ window.__TAURI__.event.listen('int3-launch-step', ev => {
   msg.textContent = `Setting up Hermes… (step ${s.n} of ${s.m}): ${s.what}`
 })
 
+// Hermes must always be there. When Launch, a refocus of the int3 window or the check before Launch finds it
+// removed or not answering, int3 switches to the Get Hermes screen with the reason, and back to the Library
+// once Hermes is ready again.
+let hermesGone = false
+let launching = false
+function missingReason(p) {
+  return p.installing ? `Hermes isn't responding (${p.why}). int3 carries on by itself once it is ready, or install it again here.`
+    : 'Hermes was removed from this PC. Install it again to carry on.'
+}
+async function hermesMissing(reason) {
+  if (hermesGone) return
+  hermesGone = true
+  $('launch-msg').hidden = true
+  resetGetHermes()
+  $('gethermes-reason').textContent = reason
+  $('gethermes-reason').hidden = false
+  try {
+    await untilHermesInstalled()
+  } finally {
+    $('gethermes-reason').hidden = true
+    hermesGone = false
+  }
+  await enterApp() // the Library
+}
+// Ready or not, as hermes::assess sees it now; null if the check itself failed (then nothing changes).
+async function recheckHermes() {
+  const p = await invoke('hermes_present').catch(() => null)
+  if (p && !p.found) { hermesMissing(missingReason(p)); return false }
+  return true
+}
+window.addEventListener('focus', () => {
+  if (!$('view-app').hidden && !hermesGone && !launching) recheckHermes()
+})
+
 async function launch(restart) {
+  if (hermesGone) return
+  launching = true
+  try { await launchOnce(restart) } finally { launching = false }
+}
+
+async function launchOnce(restart) {
+  if (!(await recheckHermes())) return
   const msg = $('launch-msg')
   msg.hidden = false
   msg.className = 'notice'
@@ -368,6 +410,7 @@ async function launch(restart) {
     }
     msg.textContent = `Hermes is starting, connected as ${r.label}. ${r.backend_online ? 'Your backend is online.' : 'Your backend did not answer yet.'} This connection is valid until ${until}; launch again from here after that.`
   } catch (e) {
+    if (e && e.kind === 'hermes_missing') { msg.hidden = true; hermesMissing(message(e)); return }
     msg.className = 'notice error'
     msg.textContent = message(e)
     offerUpdate(msg)
@@ -573,7 +616,10 @@ function memoryError(e) {
 // ── sign-in (M6): work email -> 6-digit code; an invite link one click away ──────────────────────────
 // The email and the code live only in these fields; the challenge never reaches this page (Rust keeps it).
 
-let emailSignin = true  // false: this PC knows no int3 server yet, so the first sign-in needs an invite link
+// Email first only when this PC knows an int3 server AND that server says email sign-in works (its public
+// email_signin_available flag: mail configured, sender healthy). Otherwise the invite screen, which always
+// works, so invite-only testers are never stranded on an email screen.
+let emailSignin = false
 let resendTimer = null
 
 function signinError(text) {
@@ -762,7 +808,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   await untilHermesInstalled()  // the prerequisite: nothing else is useful without Hermes Desktop
   const s = await invoke('status')
   emailSignin = !!s.email_signin
-  if (!s.signed_in) return showSignin(emailSignin ? '' : "This PC doesn't know your int3 server yet. Use the invite link you were sent.")
+  if (!s.signed_in) return showSignin(s.server_known ? '' : "This PC doesn't know your int3 server yet. Use the invite link you were sent.")
   try {
     await enterApp()
   } catch (e) {

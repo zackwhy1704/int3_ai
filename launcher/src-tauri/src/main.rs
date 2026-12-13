@@ -101,9 +101,21 @@ fn fail(message: impl Into<String>) -> Value {
     json!({"kind": "error", "message": message.into()})
 }
 
+/// The sign-in screen to open on: email first only when this PC knows an int3 server AND that server says email
+/// sign-in works (mail configured, sender healthy). Otherwise the invite screen, which always works.
+fn email_first(server_known: bool, server_flag: bool) -> bool {
+    server_known && server_flag
+}
+
 #[tauri::command]
-fn status(session: State<'_, Session>) -> Value {
-    json!({"signed_in": session.has_refresh(), "server": session.server(), "email_signin": signin_server().is_some()})
+async fn status(session: State<'_, Session>) -> Result<Value, Value> {
+    let server = signin_server();
+    let flag = match &server {
+        Some(s) => session.email_signin_available(s).await,
+        None => false,
+    };
+    Ok(json!({"signed_in": session.has_refresh(), "server": session.server(), "server_known": server.is_some(),
+              "email_signin": email_first(server.is_some(), flag)}))
 }
 
 #[tauri::command]
@@ -338,12 +350,24 @@ fn step(app: &tauri::AppHandle, n: u32, m: u32, what: &str) {
     let _ = app.emit("int3-launch-step", json!({"n": n, "m": m, "what": what}));
 }
 
-/// The first launch step: Hermes must be ready (installed AND answering), else a plain message.
+/// Launch found Hermes gone or not answering: `hermes_missing` makes the page switch to the Get Hermes screen
+/// with this reason (and back to the Library once Hermes is ready again), instead of an error line.
+fn hermes_missing(absent: bool, why: &str) -> Value {
+    if absent {
+        json!({"kind": "hermes_missing", "reason": "removed",
+               "message": "Hermes was removed from this PC. Install it again to carry on."})
+    } else {
+        json!({"kind": "hermes_missing", "reason": "not_responding",
+               "message": format!("Hermes isn't responding ({why}). int3 carries on by itself once it is ready, or install it again here.")})
+    }
+}
+
+/// The first launch step: Hermes must be ready (installed AND answering), else `hermes_missing`.
 async fn ready_install() -> Result<hermes::Install, Value> {
     match blocking(hermes::readiness).await? {
         hermes::Readiness::Ready(i) => Ok(i),
-        hermes::Readiness::NotReady(why) => Err(fail(format!("Hermes isn't ready yet: {why}. Click Set up Hermes to follow it."))),
-        hermes::Readiness::Absent => Err(fail("Hermes isn't installed. Click Set up Hermes.")),
+        hermes::Readiness::NotReady(why) => Err(hermes_missing(false, &why)),
+        hermes::Readiness::Absent => Err(hermes_missing(true, "")),
     }
 }
 
@@ -697,7 +721,19 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_home, load_server, pick_server, save_server};
+    use super::{email_first, hermes_missing, load_home, load_server, pick_server, save_server};
+
+    #[test]
+    fn launch_without_a_ready_hermes_sends_the_page_to_get_hermes_with_the_reason() {
+        let gone = hermes_missing(true, "");
+        assert_eq!(gone["kind"], "hermes_missing");
+        assert_eq!(gone["reason"], "removed");
+        assert!(gone["message"].as_str().unwrap().starts_with("Hermes was removed"));
+        let stuck = hermes_missing(false, "it doesn't answer");
+        assert_eq!(stuck["kind"], "hermes_missing");
+        assert_eq!(stuck["reason"], "not_responding");
+        assert!(stuck["message"].as_str().unwrap().starts_with("Hermes isn't responding (it doesn't answer)"));
+    }
 
     /// A launch step that hangs runs on a blocking thread (`blocking`): other work, standing in for the page's
     /// other calls and repaints, carries on meanwhile, and the hung command itself ends as a timeout error.
@@ -719,6 +755,14 @@ mod tests {
             assert_eq!(r.unwrap_err(), crate::cmd::RunError::Timeout(Duration::from_secs(2)));
             assert!(t.elapsed() < Duration::from_secs(10), "the hung step ended after {:?}", t.elapsed());
         });
+    }
+
+    #[test]
+    fn the_invite_screen_unless_a_known_server_says_email_works() {
+        assert!(!email_first(false, false), "no known server: invite");
+        assert!(!email_first(false, true));
+        assert!(!email_first(true, false), "server known, mail not working: invite");
+        assert!(email_first(true, true), "server known and mail works: email first");
     }
 
     #[test]

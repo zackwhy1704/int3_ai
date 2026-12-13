@@ -8,7 +8,8 @@ WebView2 profile and the installer's upgrade identity hang off it; never change 
 
 | | |
 |---|---|
-| Sign in | (0.3.0, M6) work email, then the 6-digit code mailed to it; or **Have an invite link?**: paste it (`https://<server>/invite#cb_inv_…`), single use. Which server email sign-in uses: see **Built-in server** below |
+| Sign in | (0.3.0) the **invite** screen (paste `https://<server>/invite#cb_inv_…`, single use), unless the known server's public `GET /launcher/auth/email/available` says `email_signin_available: true` (mail configured, sender healthy): then work email and the 6-digit code mailed to it first, with **Have an invite link?**. No known server, an older server or no answer: invite screen. Which server email sign-in uses: see **Built-in server** below |
+| Hermes gone | Launch, a refocus of the int3 window, or the check before Launch that finds Hermes removed or not answering switches to **Get Hermes** with the reason ("Hermes was removed" / "Hermes isn't responding"); once Hermes is ready again, **Back to the Library** |
 | Library | brain names from `GET /launcher/me` |
 | Launch | `POST /launcher/launch` → a 12 h desktop token for *your* backend, written into Hermes's registry as **int3 - &lt;user&gt;@&lt;tenant&gt;**; Hermes started |
 | Account | name, company, role, server health, signed-in devices (sign out others), **admin only:** set the company model key (opens the key-entry page in the browser) |

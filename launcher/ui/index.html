@@ -19,6 +19,7 @@
     <section class="card narrow">
       <div class="brand"><span class="logo" aria-hidden="true"></span>int3</div>
       <h1>Get Hermes</h1>
+      <p id="gethermes-reason" class="notice error" role="alert" hidden></p>
       <p class="muted">int3 runs inside Hermes Desktop, a free app from Nous Research. int3 installs it from the
         Microsoft Store for you and carries on by itself as soon as it is installed.</p>
       <div class="actions" id="get-store-row">
@@ -67,10 +68,10 @@
            (EBWebView\Default\Web Data) despite autocomplete="off". With autofill disabled for the
            window (tauri.conf.json generalAutofillEnabled=false) and no form submission, the fields
            are cleared and never persisted. The same holds for the email and the code. -->
-      <div id="step-email">
+      <div id="step-email" hidden>
         <div class="signin">
           <label for="email">Work email</label>
-          <input id="email" type="email" autocomplete="off" spellcheck="false" autofocus>
+          <input id="email" type="email" autocomplete="off" spellcheck="false">
           <button type="button" id="send-code" class="primary">Send code</button>
         </div>
       </div>
@@ -86,7 +87,7 @@
         <p class="small links"><a href="#" id="resend" aria-disabled="true">Send a new code</a>
           <span id="resend-wait" class="muted"></span> &middot; <a href="#" id="other-email">Use a different email</a></p>
       </div>
-      <div id="step-invite" hidden>
+      <div id="step-invite">
         <p class="muted">Paste the invite link you were sent. It works once.</p>
         <div class="signin">
           <label for="invite">Invite link</label>
@@ -95,7 +96,7 @@
         </div>
       </div>
       <p id="signin-error" class="error" role="alert" hidden></p>
-      <p class="small links"><a href="#" id="have-invite">Have an invite link?</a><a href="#" id="use-email" hidden>Sign in with your work email</a></p>
+      <p class="small links"><a href="#" id="have-invite" hidden>Have an invite link?</a><a href="#" id="use-email" hidden>Sign in with your work email</a></p>
     </section>
   </main>
 

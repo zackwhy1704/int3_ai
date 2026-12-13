@@ -7,6 +7,7 @@ launcher never calls the brain's content routes.
 Auth:
   /launcher/auth/invite, /launcher/auth/refresh   public (the credential is in the body)
   /launcher/auth/email/start, .../email/verify    public, rate-limited (M6: email one-time code)
+  /launcher/auth/email/available                  public, cacheable: may the launcher offer email sign-in
   /launcher/introspect                            the backend's ingress (its own secret)
   everything else                                 a launcher access token (Bearer)
 
@@ -26,7 +27,7 @@ import socket
 import uuid
 from collections.abc import Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -146,6 +147,15 @@ def client_ip(request: Request) -> str | None:
         return str(ipaddress.ip_address(value.strip()))
     except ValueError:
         return None
+
+
+@router.get("/auth/email/available")
+def email_signin_available(response: Response) -> dict:
+    """Public and cacheable: whether this server can send sign-in codes (mail configured, sender healthy).
+    Server-wide; says nothing about any tenant, user or email. The launcher opens on the invite screen
+    unless this is true, so invite-only testers are never shown an email screen that cannot work."""
+    response.headers["Cache-Control"] = "public, max-age=60"
+    return {"email_signin_available": signin.email_available()}
 
 
 @router.post("/auth/email/start")

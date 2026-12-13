@@ -13,6 +13,7 @@
 GET  /launcher/healthz          # uptime check: {"ok": true}, no auth, no data
 POST /launcher/auth/invite      # redeem a single-use invite -> device session
 POST /launcher/auth/refresh     # rotate the refresh token (reuse revokes the device)
+GET  /launcher/auth/email/available  # M6: may the launcher offer email sign-in (server-wide flag, cacheable)
 POST /launcher/auth/email/start   # M6: ask for a sign-in code (same answer for every email)
 POST /launcher/auth/email/verify  # M6: code -> device session
 POST /launcher/auth/revoke      # sign out: revoke this device

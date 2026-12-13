@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+import time
 import uuid
 from datetime import timedelta
 
@@ -303,6 +304,45 @@ def unlock(control, email: str, by: str) -> bool:
 
 def expires_in() -> int:
     return int(timedelta(minutes=config.SIGNIN_CODE_MINUTES).total_seconds())
+
+
+# ── is email sign-in usable at all (the launcher's first screen) ────────────────────────────────────────
+
+# A send failure, a tripped breaker or a full queue this recent makes email sign-in "not available": the
+# launcher then opens on the invite screen. Older ones are forgotten, so the flag comes back on by itself
+# (nobody would ask for a code while the screen hides email sign-in).
+AVAILABLE_LOOKBACK_MINUTES = 15
+AVAILABLE_CACHE_SECONDS = 30
+_available: dict = {"at": None, "value": False}
+
+
+def email_available() -> bool:
+    """Whether email sign-in can work on this server: outgoing mail is configured (MAIL_SMTP_HOST and
+    MAIL_FROM) and the sender is healthy: its queue is not full and the latest send outcome in the last
+    AVAILABLE_LOOKBACK_MINUTES was not a failure, a breaker trip or a full queue. Server-wide, never per
+    tenant or email. Cached in-process for AVAILABLE_CACHE_SECONDS."""
+    if not config.MAIL_SMTP_HOST or not config.MAIL_FROM:
+        return False
+    now = time.monotonic()
+    if _available["at"] is not None and now - _available["at"] < AVAILABLE_CACHE_SECONDS:
+        return _available["value"]
+    value = SENDER.pending() < config.SIGNIN_SEND_QUEUE_MAX
+    if value:
+        with control_conn() as c:
+            row = c.execute(
+                "SELECT event, detail FROM signin_audit"
+                " WHERE at > now() - make_interval(mins => %s)"
+                " AND (event IN ('sent', 'send_failed')"
+                "      OR (event = 'rate_limited' AND detail IN ('breaker', 'queue_full')))"
+                " ORDER BY at DESC, id DESC LIMIT 1", (AVAILABLE_LOOKBACK_MINUTES,)).fetchone()
+        value = row is None or row["event"] == "sent"
+    _available.update(at=now, value=value)
+    return value
+
+
+def forget_available() -> None:
+    """Drop the cached answer (tests; an operator who just fixed the mail settings can wait 30 s instead)."""
+    _available.update(at=None, value=False)
 
 
 # ── alarms (monitoring: deploy/gcp/vm/publish-backup-metrics.sh, ops.sh signin-alert) ──────────────────────
