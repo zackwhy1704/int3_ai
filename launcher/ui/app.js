@@ -22,7 +22,17 @@ function untilHermesInstalled() {
       busy = true
       try {
         const p = await invoke('hermes_present')
-        if (p.found) { stop(); stopInstallTick(); resolve(p); return }
+        if (p.found) {
+          stop()
+          if (followingInstall) await hermesReady()
+          resolve(p)
+          return
+        }
+        if (!timer) {
+          // first check: an install started before int3 was (re)opened is still running → follow it
+          const ip = await invoke('install_progress').catch(() => null)
+          if (ip && ip.running) followInstall()
+        }
         if (!p.os_supported) {
           $('gethermes-os').textContent = `Hermes Desktop needs Windows 11 (version 22H2 or later). This PC runs Windows build ${p.os_build}.`
           $('gethermes-os').hidden = false
@@ -85,52 +95,113 @@ window.__TAURI__.event.listen('int3-posture-ok', () => {
   msg.textContent = 'Hermes\'s setup is fine again; the company brain is back.'
 })
 
-// One-click install: winget's stages, shown with the time so far.
-let installStage = ''
-let installStarted = 0
-function installText() {
-  const s = Math.round((Date.now() - installStarted) / 1000)
-  const t = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`
-  return `${installStage} (${t})`
+// One-click install. The install runs in a detached helper (`int3.exe --install-hermes`, install.rs) that
+// writes its step and numbers (progress.rs) every 2 s; this page only polls install_progress, so closing
+// and reopening int3 mid-install picks the same install up again instead of starting a second winget.
+const STEPS = ['found', 'downloading', 'installing', 'ready']
+const STORE_OPEN_MSG = 'int3 couldn\'t install Hermes by itself, so the Microsoft Store is open: click Get or Install there. int3 carries on by itself once Hermes is installed.'
+let followingInstall = false // this window started or resumed an install: show "✓ Hermes is installed" and notify
+let installPoll = null
+function stopInstallPoll() { if (installPoll) clearInterval(installPoll); installPoll = null }
+
+function elapsedText(s) {
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`
 }
-window.__TAURI__.event.listen('int3-install-progress', ev => {
-  installStage = String(ev.payload || '')
-  $('gethermes-wait').textContent = installText()
-})
 
-const STILL_INSTALLING = 'Still installing in the background, this can take 20+ minutes on a first install.'
-let installTick = null
-function stopInstallTick() { if (installTick) clearInterval(installTick); installTick = null }
+// Which checklist item is current (the ones before it are done). Ready is only ever set by detect().
+function currentStep(p) {
+  const st = p.state
+  if (!st) return 0
+  if (st.outcome === 'installed' || st.outcome === 'pending') return 2
+  return { starting: 0, found: 1, downloading: 1, installing: 2 }[st.view.step] ?? 0
+}
 
-async function installHermes(button) {
+function paintSteps(current, allDone) {
+  for (const li of $('install-steps').children) {
+    const i = STEPS.indexOf(li.dataset.step)
+    li.classList.toggle('done', allDone || i < current)
+    li.classList.toggle('current', !allDone && i === current)
+  }
+}
+
+// One poll result onto the Get Hermes screen. Returns false once the helper is finished with nothing more
+// to follow (failed, unavailable, killed), true while it is (or may still be) installing.
+function renderInstall(p) {
+  const panel = $('install-panel')
   const wait = $('gethermes-wait')
-  button.disabled = true
-  installStage = 'Getting Hermes from the Microsoft Store…'
-  installStarted = Date.now()
-  wait.textContent = installText()
-  stopInstallTick()
-  installTick = setInterval(() => { wait.textContent = installText() }, 1000)
-  try {
-    const r = await call('install_hermes')
-    if (r.installed) installStage = 'Hermes is installed. Checking…'
-    else if (r.pending) {
-      // Not a failure: the Store's queue carries on without winget. The 3 s detect() polling moves on
-      // by itself; the time keeps counting meanwhile.
-      installStage = STILL_INSTALLING
-      wait.textContent = installText()
-      return
-    } else if (r.fallback === 'store') {
-      stopInstallTick()
-      installStage = ''
-      wait.textContent = 'int3 couldn\'t install Hermes by itself, so the Microsoft Store is open: click Get or Install there. int3 carries on by itself once Hermes is installed.'
+  const st = p.state
+  const outcome = st && st.outcome
+  if (outcome === 'failed' || outcome === 'unavailable' || p.orphaned) {
+    panel.hidden = true
+    $('get-store-row').hidden = false
+    if (p.orphaned) wait.textContent = 'The install stopped before it finished. Click Install to try again.'
+    else {
+      wait.textContent = STORE_OPEN_MSG
+      call('open_hermes_store').catch(e => { wait.textContent = message(e) })
     }
+    return false
+  }
+  if (!p.running && !st) return false
+  panel.hidden = false
+  $('get-store-row').hidden = true
+  wait.textContent = ''
+  const current = currentStep(p)
+  paintSteps(current, false)
+  const v = st ? st.view : {}
+  let numbers = ''
+  if (current === 1) numbers = v.no_numbers ? 'The Store isn\'t reporting progress here; click Watch in Microsoft Store to see it.' : (p.line || '')
+  if (outcome === 'pending') numbers = ''
+  $('install-numbers').textContent = numbers
+  $('install-stuck').hidden = !(v.stalled && current === 1)
+  const installing = $('install-steps').querySelector('[data-step="installing"]')
+  installing.lastChild.textContent = outcome === 'pending' ? 'Installing (finishing in the Microsoft Store)' : 'Installing'
+  $('install-elapsed').textContent = p.elapsed != null ? `(${elapsedText(p.elapsed)} so far)` : ''
+  return true
+}
+
+// Follow the install every 2 s until it ends; Hermes appearing is noticed by untilHermesInstalled.
+function followInstall() {
+  followingInstall = true
+  const tick = async () => {
+    const p = await invoke('install_progress').catch(() => null)
+    if (p && !renderInstall(p)) stopInstallPoll()
+  }
+  stopInstallPoll()
+  installPoll = setInterval(tick, 2000)
+  tick()
+}
+
+async function installHermes() {
+  const button = $('get-store')
+  button.disabled = true
+  $('install-stuck').hidden = true
+  try {
+    await call('install_hermes') // {started} or {running}: either way there is one install to follow
+    $('install-panel').hidden = false
+    $('get-store-row').hidden = true
+    $('gethermes-wait').textContent = ''
+    paintSteps(0, false)
+    followInstall()
   } catch (e) {
-    stopInstallTick()
-    installStage = ''
-    wait.textContent = message(e)
+    $('gethermes-wait').textContent = message(e)
   } finally {
     button.disabled = false
   }
+}
+
+// Hermes found after an install this window followed: every step done, a Windows notification (int3 may
+// be behind other windows), and an explicit "✓ Hermes is installed" before moving on to sign in.
+function hermesReady() {
+  stopInstallPoll()
+  paintSteps(STEPS.length - 1, true)
+  $('install-numbers').textContent = ''
+  $('install-stuck').hidden = true
+  $('install-keepgoing').hidden = true
+  $('watch-store').hidden = true
+  $('gethermes-wait').textContent = ''
+  $('hermes-ready').hidden = false
+  invoke('notify_hermes_installed').catch(() => {})
+  return new Promise(resolve => { $('hermes-continue').onclick = () => resolve() })
 }
 
 // Launcher self-update (src-tauri/src/update.rs). Checked on start and before each launch; one click installs.
@@ -603,24 +674,47 @@ window.addEventListener('DOMContentLoaded', async () => {
   $('use-email').onclick = ev => { ev.preventDefault(); signinError(''); signinStep('email') }
   $('launch').onclick = () => launch(false)
   $('get-hermes').onclick = async () => {
+    // Same helper as the Get Hermes screen; here the progress is one line under Hermes's status.
     const line = $('hermes-line')
-    $('get-hermes').disabled = true
+    const button = $('get-hermes')
+    button.disabled = true
     line.textContent = 'Installing Hermes from the Microsoft Store…'
-    try {
-      const r = await call('install_hermes')
-      if (r.fallback === 'store') line.textContent = 'The Microsoft Store is open: click Get or Install there.'
-      else if (r.pending) line.textContent = STILL_INSTALLING
-    } catch (e) { line.textContent = message(e) }
-    $('get-hermes').disabled = false
-    if (line.textContent === STILL_INSTALLING) {
-      // keep checking until Hermes appears, then show its version as usual
-      const poll = setInterval(async () => {
-        const p = await invoke('hermes_present').catch(() => ({}))
-        if (p.found) { clearInterval(poll); refreshHermesLine() }
-      }, 3000)
-    } else if (!line.textContent.startsWith('The Microsoft Store')) refreshHermesLine()
+    try { await call('install_hermes') } catch (e) { line.textContent = message(e); button.disabled = false; return }
+    const poll = setInterval(async () => {
+      const h = await invoke('hermes_present').catch(() => ({}))
+      if (h.found) {
+        clearInterval(poll)
+        button.disabled = false
+        invoke('notify_hermes_installed').catch(() => {})
+        line.textContent = '✓ Hermes is installed'
+        setTimeout(refreshHermesLine, 3000)
+        return
+      }
+      const p = await invoke('install_progress').catch(() => null)
+      if (!p) return
+      const st = p.state
+      const outcome = st && st.outcome
+      if (outcome === 'failed' || outcome === 'unavailable' || p.orphaned) {
+        clearInterval(poll)
+        button.disabled = false
+        line.textContent = 'int3 couldn\'t install Hermes by itself, so the Microsoft Store is open: click Get or Install there.'
+        if (!p.orphaned) call('open_hermes_store').catch(() => {})
+        return
+      }
+      const step = ['Finding Hermes…', 'Downloading', 'Installing…'][currentStep(p)]
+      const more = currentStep(p) === 1 ? (st && st.view.stalled ? ' — the download seems stuck; open the Microsoft Store to check.' : (p.line ? `: ${p.line}` : '…')) : ''
+      line.textContent = `${step}${more} (${elapsedText(p.elapsed || 0)} so far)`
+    }, 2000)
   }
-  $('get-store').onclick = () => installHermes($('get-store'))
+  $('get-store').onclick = () => installHermes()
+  $('watch-store').onclick = () => call('open_store_downloads').catch(e => { $('gethermes-wait').textContent = message(e) })
+  $('stuck-store').onclick = () => call('open_store_downloads').catch(e => { $('gethermes-wait').textContent = message(e) })
+  $('stuck-retry').onclick = async () => {
+    $('stuck-retry').disabled = true
+    $('install-stuck').hidden = true
+    try { await call('install_retry'); followInstall() } catch (e) { $('gethermes-wait').textContent = message(e) }
+    $('stuck-retry').disabled = false
+  }
   $('open-store').onclick = ev => {
     ev.preventDefault()
     $('gethermes-wait').textContent = 'The Microsoft Store is open: click Get or Install there. int3 carries on by itself once Hermes is installed.'

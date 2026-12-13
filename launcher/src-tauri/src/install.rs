@@ -6,6 +6,12 @@
 //!
 //! What is logged (install.log in the launcher's data folder): the time, winget's exit code and the first
 //! line of its output with this user's profile path and name removed. Nothing else.
+//!
+//! winget runs under a small detached helper (`int3.exe --install-hermes`, `helper()`), not under the window:
+//! it holds `install.lock` open exclusively while it lives and writes `install-state.json` (the step, the
+//! numbers, the estimate, the stall flag: progress.rs) every 2 s. The page polls that file. A reopened int3
+//! finds the lock held and follows the running install instead of starting a second winget, and closing the
+//! window does not stop the install.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -50,23 +56,6 @@ pub enum Outcome {
     Unavailable(String),
 }
 
-/// A coarse, user-facing stage for one line of winget output, or None for lines that say nothing new
-/// (progress bars, spinners, blank lines).
-pub fn stage_of(line: &str) -> Option<&'static str> {
-    let l = line.trim().to_ascii_lowercase();
-    if l.starts_with("found ") {
-        Some("Found Hermes in the Microsoft Store.")
-    } else if l.starts_with("downloading") || l.contains("verified installer hash") {
-        Some("Downloading Hermes…")
-    } else if l.starts_with("starting package install") || l.starts_with("installing") {
-        Some("Installing Hermes…")
-    } else if l.starts_with("successfully installed") {
-        Some("The Store says Hermes is installed. Checking…")
-    } else {
-        None
-    }
-}
-
 /// The first line of output that carries words (not a spinner or progress bar), cleaned for the log.
 pub fn first_line(output: &str, profile: &str, user: &str) -> String {
     output
@@ -100,8 +89,9 @@ pub fn clean(line: &str, profile: &str, user: &str) -> String {
     out.chars().take(200).collect()
 }
 
-/// Run winget hidden; `progress` gets each new stage. Blocks until winget exits or the timeout.
-pub fn run(mut progress: impl FnMut(&'static str)) -> Outcome {
+/// Run winget hidden; `line` gets every line of its output (progress.rs makes sense of them), including each
+/// redraw of a progress bar. Blocks until winget exits or the timeout.
+pub fn run(mut line: impl FnMut(&str)) -> Outcome {
     let mut cmd = Command::new("winget");
     hidden(cmd.args(WINGET_ARGS).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     let mut child = match cmd.spawn() {
@@ -133,22 +123,21 @@ pub fn run(mut progress: impl FnMut(&'static str)) -> Outcome {
     let mut all = Vec::new();
     let mut buf = [0u8; 4096];
     let mut pending = String::new();
-    let mut last: Option<&'static str> = None;
     while let Ok(n) = stdout.read(&mut buf) {
         if n == 0 {
             break;
         }
-        all.extend_from_slice(&buf[..n]);
+        if all.len() < 64 * 1024 {
+            all.extend_from_slice(&buf[..n]); // enough for the first line; a long bar redraw must not grow this
+        }
         pending.push_str(&String::from_utf8_lossy(&buf[..n]));
         while let Some(pos) = pending.find(['\r', '\n']) {
-            let line: String = pending.drain(..=pos).collect();
-            if let Some(s) = stage_of(&line) {
-                if last != Some(s) {
-                    last = Some(s);
-                    progress(s);
-                }
-            }
+            let l: String = pending.drain(..=pos).collect();
+            line(&l);
         }
+    }
+    if !pending.is_empty() {
+        line(&pending);
     }
     let status = child.wait();
     done.store(true, Ordering::SeqCst);
@@ -201,6 +190,137 @@ pub fn log_line(now_secs: u64, outcome: &Outcome) -> String {
     }
 }
 
+// ── the detached helper and its state file ──────────────────────────────────────────────────────────────────
+
+pub const STATE_FILE: &str = "install-state.json";
+pub const LOCK_FILE: &str = "install.lock";
+/// The helper rewrites the state this often (the page polls at the same pace), also when winget is silent,
+/// so the estimate and the stall check move on with the clock.
+pub const TICK: Duration = Duration::from_secs(2);
+
+/// What the page reads. `outcome` stays None while winget runs.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct State {
+    pub pid: u32,
+    /// unix seconds
+    pub started: u64,
+    pub updated: u64,
+    pub view: crate::progress::View,
+    /// installed | pending | failed | unavailable
+    pub outcome: Option<String>,
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Write the state atomically (temp file + rename), so the page never reads half a file.
+pub fn write_state(dir: &std::path::Path, st: &State) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{STATE_FILE}.tmp"));
+    std::fs::write(&tmp, serde_json::to_vec(st).map_err(std::io::Error::other)?)?;
+    std::fs::rename(tmp, dir.join(STATE_FILE))
+}
+
+pub fn read_state(dir: &std::path::Path) -> Option<State> {
+    serde_json::from_slice(&std::fs::read(dir.join(STATE_FILE)).ok()?).ok()
+}
+
+/// Open the lock file exclusively (no sharing): only one helper at a time, and while it lives nobody else can
+/// open it. Released by the OS when the helper exits, however it exits, so a crash never leaves it "running".
+fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0);
+    }
+    o.open(path)
+}
+
+/// Is a helper installing right now? (Its exclusive lock is held: the open fails with a sharing violation.)
+pub fn running(dir: &std::path::Path) -> bool {
+    match open_exclusive(&dir.join(LOCK_FILE)) {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(32), // ERROR_SHARING_VIOLATION
+    }
+}
+
+fn outcome_word(o: &Outcome) -> &'static str {
+    match o {
+        Outcome::Installed => "installed",
+        Outcome::Pending(_) => "pending",
+        Outcome::Failed { .. } => "failed",
+        Outcome::Unavailable(_) => "unavailable",
+    }
+}
+
+/// The helper's whole life (`int3.exe --install-hermes`): take the lock, run winget, keep the state file
+/// current, then record the outcome and the install.log line. `found` is hermes::detect().is_some().
+/// Returns at once if another helper holds the lock.
+pub fn helper(dir: &std::path::Path, found: impl FnMut() -> bool) {
+    helper_with(dir, |l| run(l), found, TICK)
+}
+
+/// helper() with winget replaced (tests): `winget` gets the line callback and returns the outcome.
+pub fn helper_with(dir: &std::path::Path, winget: impl FnOnce(&mut dyn FnMut(&str)) -> Outcome,
+                   found: impl FnMut() -> bool, tick: Duration) {
+    use std::sync::Mutex;
+    let _ = std::fs::create_dir_all(dir);
+    let Ok(_lock) = open_exclusive(&dir.join(LOCK_FILE)) else { return };
+    let t0 = Instant::now();
+    let started = unix_now();
+    let tracker = Arc::new(Mutex::new(crate::progress::Tracker::new()));
+    let snapshot = {
+        let tracker = tracker.clone();
+        move |outcome: Option<String>| State {
+            pid: std::process::id(),
+            started,
+            updated: unix_now(),
+            view: tracker.lock().map(|k| k.view(t0.elapsed().as_secs_f64())).unwrap_or_else(|p| p.into_inner().view(0.0)),
+            outcome,
+        }
+    };
+    let _ = write_state(dir, &snapshot(None));
+    let done = Arc::new(AtomicBool::new(false));
+    let ticker = {
+        let (done, dir, snapshot) = (done.clone(), dir.to_path_buf(), snapshot.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                let _ = write_state(&dir, &snapshot(None));
+                let until = Instant::now() + tick;
+                while Instant::now() < until && !done.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        })
+    };
+    let feed = tracker.clone();
+    let mut on_line = move |l: &str| {
+        if let Ok(mut k) = feed.lock() {
+            k.line(t0.elapsed().as_secs_f64(), l);
+        }
+    };
+    let outcome = winget(&mut on_line);
+    if outcome == Outcome::Installed {
+        if let Ok(mut k) = tracker.lock() {
+            k.winget_succeeded();
+        }
+    }
+    // ~90 s: detect() itself takes about a second.
+    let outcome = confirm(outcome, found, if tick < Duration::from_secs(1) { 3 } else { 45 }, Duration::from_millis(if tick < Duration::from_secs(1) { 1 } else { 1000 }));
+    done.store(true, Ordering::SeqCst);
+    let _ = ticker.join();
+    let _ = write_state(dir, &snapshot(Some(outcome_word(&outcome).to_string())));
+    let _ = (|| {
+        use std::io::Write;
+        std::fs::OpenOptions::new().create(true).append(true).open(dir.join("install.log"))?
+            .write_all(log_line(unix_now(), &outcome).as_bytes())
+    })();
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,16 +331,6 @@ mod tests {
         for flag in ["--accept-package-agreements", "--accept-source-agreements", "--silent"] {
             assert!(WINGET_ARGS.contains(&flag), "{flag}");
         }
-    }
-
-    #[test]
-    fn winget_lines_map_to_a_few_plain_stages() {
-        assert_eq!(stage_of("Found Hermes Agent [9PMXK8CZC7KR] Version Unknown"), Some("Found Hermes in the Microsoft Store."));
-        assert_eq!(stage_of("Downloading https://example.invalid/x.msixbundle"), Some("Downloading Hermes…"));
-        assert_eq!(stage_of("Starting package install..."), Some("Installing Hermes…"));
-        assert_eq!(stage_of("Successfully installed"), Some("The Store says Hermes is installed. Checking…"));
-        assert_eq!(stage_of("  ██████▒▒▒▒  40%"), None);
-        assert_eq!(stage_of("   - "), None);
     }
 
     #[test]
@@ -252,5 +362,71 @@ mod tests {
     #[test]
     fn a_long_first_line_is_capped() {
         assert_eq!(clean(&"x".repeat(500), "", "").chars().count(), 200);
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("int3-install-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn the_helper_writes_progress_while_winget_runs_then_the_outcome_and_one_log_line() {
+        use crate::progress::Step;
+        let dir = scratch("helper");
+        let seen = std::sync::Mutex::new(Vec::new());
+        let d2 = dir.clone();
+        helper_with(&dir, |line| {
+            for l in ["Found Hermes Agent [9PMXK8CZC7KR] Version Unknown\r\n", "Starting package acquisition...\r\n",
+                      "  ██████████  100%\r", "Starting package install...\r\n", "  ███▒▒▒▒▒▒▒  30%\r"] {
+                line(l);
+            }
+            std::thread::sleep(Duration::from_millis(150)); // the ticker writes meanwhile
+            let mid = read_state(&d2).expect("state while running");
+            assert!(running(&d2) || cfg!(not(windows)), "the lock is held while winget runs");
+            seen.lock().unwrap().push(mid);
+            line("  ██████████  100%\r");
+            Outcome::Installed
+        }, || true, Duration::from_millis(20));
+        let mid = seen.lock().unwrap().pop().unwrap();
+        assert_eq!(mid.outcome, None);
+        assert_eq!(mid.view.step, Step::Downloading);
+        assert_eq!(mid.view.percent, Some(30.0));
+        assert_eq!(mid.pid, std::process::id());
+        let end = read_state(&dir).unwrap();
+        assert_eq!(end.outcome.as_deref(), Some("installed"));
+        assert_eq!(end.view.step, Step::Installing); // Ready is the page's call (detect)
+        assert!(!running(&dir), "the lock is released when the helper ends");
+        let log = std::fs::read_to_string(dir.join("install.log")).unwrap();
+        assert_eq!(log.lines().count(), 1);
+        assert!(log.trim_end().ends_with("winget exit=0"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_helper_while_one_runs_does_nothing_no_second_winget() {
+        let dir = scratch("second");
+        let d2 = dir.clone();
+        let mut second_ran = false;
+        helper_with(&dir, |_line| {
+            assert!(running(&d2));
+            helper_with(&d2, |_| { second_ran = true; Outcome::Installed }, || true, Duration::from_millis(20));
+            Outcome::Pending("winget timed out")
+        }, || true, Duration::from_millis(20));
+        assert!(!second_ran, "the second helper must not start winget");
+        assert_eq!(read_state(&dir).unwrap().outcome.as_deref(), Some("pending"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_winget_and_an_unconfirmed_success_are_recorded_as_such() {
+        let dir = scratch("failed");
+        helper_with(&dir, |_| Outcome::Failed { code: Some(1), first: "x".into() }, || panic!("not checked"), Duration::from_millis(20));
+        assert_eq!(read_state(&dir).unwrap().outcome.as_deref(), Some("failed"));
+        helper_with(&dir, |_| Outcome::Installed, || false, Duration::from_millis(20));
+        assert_eq!(read_state(&dir).unwrap().outcome.as_deref(), Some("pending"));
+        assert_eq!(std::fs::read_to_string(dir.join("install.log")).unwrap().lines().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

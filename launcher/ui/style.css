@@ -111,3 +111,19 @@ dialog::backdrop { background: rgba(0, 0, 0, .4); }
 .review-edit input { min-width: 220px; }/* M6 sign-in: small text links under the sign-in steps; "Send a new code" is greyed until it may be used. */
 .links a + a { margin-left: 14px; }
 .links a[aria-disabled="true"] { color: var(--muted); pointer-events: none; text-decoration: none; }
+
+/* Get Hermes: the install checklist (Found, Downloading, Installing, Ready) */
+.steps { list-style: none; margin: 16px 0 8px; padding: 0; display: grid; gap: 10px; }
+.steps li { display: flex; align-items: baseline; gap: 10px; color: var(--muted); flex-wrap: wrap; }
+.steps .tick { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line);
+  position: relative; top: 3px; }
+.steps li.current { color: var(--text); font-weight: 600; }
+.steps li.current .tick { border-color: var(--accent); border-top-color: transparent; animation: spin 1s linear infinite; }
+.steps li.done { color: var(--text); }
+.steps li.done .tick { border-color: var(--accent); background: var(--accent); }
+.steps li.done .tick::after { content: "✓"; position: absolute; inset: -3px 0 0 2px; color: var(--accent-text); font-size: 11px; }
+.steps .numbers { flex-basis: 100%; margin-left: 26px; font-weight: 400; color: var(--muted); font-size: 12px; }
+.ready-line { font-size: 18px; font-weight: 600; color: var(--accent); margin: 16px 0 4px; }
+#install-stuck p { margin: 0 0 8px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .steps li.current .tick { animation: none; border-top-color: var(--accent); } }

@@ -10,6 +10,7 @@ mod api;
 mod hermes;
 mod install;
 mod local;
+mod progress;
 mod registry;
 mod review;
 mod update;
@@ -199,43 +200,91 @@ fn open_hermes_store() -> Result<(), Value> {
     Ok(())
 }
 
-/// One click: install the Store build of Hermes with winget, hidden (install.rs), sending each stage to the
-/// page as `int3-install-progress`. winget missing, blocked or failing opens the Store page instead (the old
-/// behaviour). A timeout or an unconfirmed success returns `pending`: the Store may still be installing.
-/// The page keeps polling hermes_present either way; that, not winget, decides when Hermes is there.
+/// One click: install the Store build of Hermes with winget, hidden, under the detached helper (install.rs):
+/// `int3.exe --install-hermes`. Returns at once; the page polls `install_progress`. If a helper is already
+/// running (another click, or an install started before int3 was reopened) nothing new starts.
 #[tauri::command]
-async fn install_hermes(app: tauri::AppHandle) -> Result<Value, Value> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tauri::Emitter;
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    if BUSY.swap(true, Ordering::SeqCst) {
-        return Ok(json!({"installed": false, "busy": true}));
+fn install_hermes() -> Result<Value, Value> {
+    let dir = data_dir();
+    if install::running(&dir) {
+        return Ok(json!({"started": false, "running": true}));
     }
-    let emitter = app.clone();
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let outcome = install::run(|stage| { let _ = emitter.emit("int3-install-progress", stage); });
-        // ~90 s: detect() itself takes about a second.
-        install::confirm(outcome, || hermes::detect().is_some(), 45, std::time::Duration::from_secs(1))
-    })
-    .await;
-    BUSY.store(false, Ordering::SeqCst);
-    let outcome = outcome.map_err(|e| fail(e.to_string()))?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let _ = std::fs::create_dir_all(data_dir()).and_then(|_| {
-        use std::io::Write;
-        std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("install.log"))?
-            .write_all(install::log_line(now, &outcome).as_bytes())
-    });
-    match outcome {
-        install::Outcome::Installed => Ok(json!({"installed": true})),
-        // The page keeps polling hermes_present and says Hermes is still installing in the background.
-        install::Outcome::Pending(_) => Ok(json!({"installed": false, "pending": true})),
-        _ => {
-            open_hermes_store()?;
-            Ok(json!({"installed": false, "fallback": "store"}))
-        }
+    let _ = std::fs::remove_file(dir.join(install::STATE_FILE)); // a finished earlier attempt is not this one
+    let exe = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(HELPER_ARG).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // its own process group, no console: it outlives the window and is not closed with it
+        cmd.creation_flags(0x0000_0008 /* DETACHED_PROCESS */ | 0x0000_0200 /* CREATE_NEW_PROCESS_GROUP */);
+    }
+    cmd.spawn().map_err(|e| fail(format!("could not start the installer: {e}")))?;
+    Ok(json!({"started": true}))
+}
+
+/// The install as the page shows it: is a helper running, its step and numbers (progress.rs), the line to
+/// show ("1.2 of 2.8 GB (42%) — about 6 min left"), the outcome once winget is done, and the seconds since
+/// it started. `orphaned`: a state without an outcome and no helper (it was killed): nothing is installing.
+#[tauri::command]
+fn install_progress() -> Value {
+    let dir = data_dir();
+    let running = install::running(&dir);
+    match install::read_state(&dir) {
+        None => json!({"running": running, "state": null}),
+        Some(st) => json!({
+            "running": running,
+            "orphaned": !running && st.outcome.is_none(),
+            "line": progress::describe(&st.view),
+            "elapsed": install::unix_now().saturating_sub(st.started),
+            "state": st,
+        }),
     }
 }
+
+/// "Try again" after a stall: stop the running helper and its winget (the whole process tree), then start
+/// a fresh one. The Store's own queue may still hold the item; winget picks it up again.
+#[tauri::command]
+fn install_retry() -> Result<Value, Value> {
+    let dir = data_dir();
+    if let (true, Some(st)) = (install::running(&dir), install::read_state(&dir)) {
+        let mut kill = std::process::Command::new("taskkill");
+        kill.args(["/PID", &st.pid.to_string(), "/T", "/F"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            kill.creation_flags(0x0800_0000);
+        }
+        let _ = kill.status();
+        for _ in 0..50 {
+            if !install::running(&dir) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    install_hermes()
+}
+
+/// The Store's own Downloads page, where the user can watch (or pause, or retry) the download.
+const STORE_DOWNLOADS: &str = "ms-windows-store://downloadsandupdates";
+
+#[tauri::command]
+fn open_store_downloads() -> Result<(), Value> {
+    std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", STORE_DOWNLOADS]).spawn().map_err(|e| fail(e.to_string()))?;
+    Ok(())
+}
+
+/// The Windows notification when Hermes has been installed (the page asks once, when it sees Hermes appear
+/// after an install it was following).
+#[tauri::command]
+fn notify_hermes_installed(app: tauri::AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title("Hermes is installed")
+        .body("int3 is ready. Open int3 to sign in.").show();
+}
+
+pub const HELPER_ARG: &str = "--install-hermes";
 
 /// Is Hermes Desktop installed? No sign-in needed: the "Get Hermes" screen polls this every 3 s before
 /// sign-in. detect() runs a PowerShell MSIX query (~1 s), so it runs off the UI thread.
@@ -571,11 +620,16 @@ async fn sign_out(session: State<'_, Session>) -> Result<Value, Value> {
 }
 
 fn main() {
+    // The detached install helper (install.rs): no window, no Tauri; it ends when winget does.
+    if std::env::args().nth(1).as_deref() == Some(HELPER_ARG) {
+        install::helper(&data_dir(), || hermes::detect().is_some());
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(Session::new(load_server()))
-        .invoke_handler(tauri::generate_handler![status, sign_in, email_start, email_verify, email_cancel, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, launch, launch_local, open_providers, memory_list, memory_delete, sign_out, app_version, check_update, install_update, review_count, review_list, review_decide])
+        .invoke_handler(tauri::generate_handler![status, sign_in, email_start, email_verify, email_cancel, me, account, revoke_device, byok_link, hermes_status, hermes_present, open_hermes_download, open_hermes_store, install_hermes, install_progress, install_retry, open_store_downloads, notify_hermes_installed, launch, launch_local, open_providers, memory_list, memory_delete, sign_out, app_version, check_update, install_update, review_count, review_list, review_decide])
         .run(tauri::generate_context!())
         .expect("error while running the int3 launcher");
 }

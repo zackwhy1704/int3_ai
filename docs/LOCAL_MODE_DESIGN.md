@@ -673,8 +673,21 @@ fixed in the launcher:
   success therefore stands only if `detect()` finds Hermes within about 90 s (`install::confirm`).
 - **Still installing, not failed:** a winget timeout (20 min) or a success Hermes hasn't confirmed is
   `Pending`. The Store's install queue carries on without winget (one queued item here finished minutes
-  after its winget had given up). The page keeps polling and says "Still installing in the background,
-  this can take 20+ minutes on a first install".
+  after its winget had given up). The checklist stays on Installing ("finishing in the Microsoft Store")
+  and the page keeps polling `detect()`.
+- **Progress (launcher `progress.rs`, 2026-12-13):** the install runs in a detached helper
+  (`int3.exe --install-hermes`) that holds `%APPDATA%\int3\install.lock` and writes `install-state.json`
+  every 2 s; the page polls it, so a reopened int3 follows the running install instead of starting a
+  second winget. The numbers come from winget's own output (its percentage bar, and "a MB / b GB" when it
+  prints bytes); progress during the licence step is ignored. Not the Store's `AppInstallManager`:
+  Microsoft documents it as "protected by a private capability that is restricted to apps that are
+  developed by Microsoft". The screen is a checklist Found → Downloading ("X of Y GB (N%) — about M min
+  left", the estimate from a smoothed measured rate, shown only after 30 s) → Installing → Ready, with
+  "Watch in Microsoft Store" (`ms-windows-store://downloadsandupdates`). No new progress for 120 s while
+  downloading → "The download seems stuck" with Open Microsoft Store and Try again (kills the helper's
+  process tree, starts a fresh one). If winget prints no numbers at all for 120 s the page says so and
+  points at the Store's Downloads page instead of claiming a stall. Done → a Windows notification and an
+  explicit "✓ Hermes is installed" before sign-in.
 - **Logging:** `%APPDATA%\int3\install.log` holds the time, the exit code and winget's first output line,
   with the profile path and user name removed.
 - **Why not Nous's `install.ps1`:** `scripts/install.ps1:1` is "git checkout + venv + hermes command on

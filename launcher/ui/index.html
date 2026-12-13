@@ -21,8 +21,33 @@
       <h1>Get Hermes</h1>
       <p class="muted">int3 runs inside Hermes Desktop, a free app from Nous Research. int3 installs it from the
         Microsoft Store for you and carries on by itself as soon as it is installed.</p>
-      <div class="actions">
+      <div class="actions" id="get-store-row">
         <button type="button" id="get-store" class="primary">Install Hermes (free, Microsoft Store)</button>
+      </div>
+      <!-- While the install helper runs (install.rs, progress.rs): a checklist the page fills from
+           install_progress every 2 s. Ready only once hermes::detect() finds Hermes. -->
+      <div id="install-panel" hidden>
+        <ol class="steps" id="install-steps" aria-live="polite">
+          <li data-step="found"><span class="tick" aria-hidden="true"></span>Found Hermes in the Microsoft Store</li>
+          <li data-step="downloading"><span class="tick" aria-hidden="true"></span>Downloading
+            <span id="install-numbers" class="numbers"></span></li>
+          <li data-step="installing"><span class="tick" aria-hidden="true"></span>Installing</li>
+          <li data-step="ready"><span class="tick" aria-hidden="true"></span>Ready</li>
+        </ol>
+        <p id="install-keepgoing" class="muted small">You can keep using your PC; int3 will notify you.
+          <span id="install-elapsed"></span></p>
+        <div id="install-stuck" class="notice error" role="alert" hidden>
+          <p>The download seems stuck.</p>
+          <div class="actions">
+            <button type="button" id="stuck-store" class="secondary">Open Microsoft Store</button>
+            <button type="button" id="stuck-retry" class="primary">Try again</button>
+          </div>
+        </div>
+        <div class="actions"><button type="button" id="watch-store" class="secondary small">Watch in Microsoft Store</button></div>
+      </div>
+      <div id="hermes-ready" hidden>
+        <p class="ready-line">✓ Hermes is installed</p>
+        <div class="actions"><button type="button" id="hermes-continue" class="primary">Continue to sign in</button></div>
       </div>
       <p id="gethermes-wait" class="muted small" role="status">Waiting for Hermes to be installed…</p>
       <p id="gethermes-os" class="error" hidden></p>
