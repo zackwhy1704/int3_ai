@@ -146,7 +146,9 @@ function renderInstall(p) {
     }
     return false
   }
-  if (!p.running && !st) return false
+  // Nothing running and no state: the helper ended without a word, or (just after Install) it has not taken
+  // its lock yet. Seen live on 2026-12-13: the first poll can beat the helper's start, so give it 15 s.
+  if (!p.running && !st) return Date.now() - followStarted < 15000
   panel.hidden = false
   $('get-store-row').hidden = true
   wait.textContent = ''
@@ -165,8 +167,10 @@ function renderInstall(p) {
 }
 
 // Follow the install every 2 s until it ends; Hermes appearing is noticed by untilHermesInstalled.
+let followStarted = 0
 function followInstall() {
   followingInstall = true
+  followStarted = Date.now()
   const tick = async () => {
     const p = await invoke('install_progress').catch(() => null)
     if (p && !renderInstall(p)) stopInstallPoll()
