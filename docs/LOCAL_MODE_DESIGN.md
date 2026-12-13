@@ -759,6 +759,27 @@ separate onboardings:
 
 #### Hermes v1.0 default plugins (cited @v1.0.3, package 2026.8299.1770.0 = tag commit 0d11464)
 
+**Validated live, 2026-12-13.** A fresh install on Windows 11: Hermes uninstalled and every Hermes/int3 folder
+moved aside. The launcher was at 45d0f83 and the server deployed at 45d0f83. Model: Claude through the PC's
+Claude Code login (`personal_login`).
+- **Install and first launch.**
+  - Get Hermes installed the package in 2 min 32 s.
+  - Sign-in, then the first Launch passed posture in 34.1 s.
+  - The home's `plugins/` held only `int3`; the four Nous plugins were never fetched. `plugins.disabled` listed
+    all four, with `security.allow_lazy_installs: false`.
+- **Checks:**
+  - (a) A cited answer: "2pm [claim:47]… [claim:48]".
+  - (b2) Remember → scope question → company-wide → confirmation card answered Yes in Desktop (through Windows
+    UI Automation; packaged Desktop never opens a debugging port, `apps/desktop/electron/dev-cdp.ts:15-16`)
+    → `propose_claim` `status: pending`.
+  - (c) Memory recalled.
+  - (g) Terminal switched back on with `hermes config set`. The launcher re-reported within seconds, and the
+    brain refused with "tools switched back on: terminal". Relaunch put it back and the answer was cited again.
+  - (h) Sign-out removed the brain token, and the next question was refused.
+- **Launch time.** The first launch made ~17 one-key `config set` calls in 52-56 s, and a relaunch took 82-85 s.
+  After this change, a first launch takes 34.1 s. A relaunch takes 14.2 s with nothing to write, or 18.2 s
+  when one section changed.
+
 - **What happens.** Hermes v1.0 installs every catalog plugin marked `default:` into each new home, at the
   catalog's pin, and **enables** it, exactly once per home (`hermes_cli/default_plugins.py:1-8,10-19`,
   recorded in `_default_plugins_installed`). It runs:
