@@ -158,6 +158,15 @@ def test_soul_block_routes_company_facts_to_propose_and_personal_ones_to_memory(
     ({"mcp_servers": []}, "brain entry is missing"),
     ({"mcp_url": "https://evil.example/mcp"}, "points somewhere else"),
     ({"plugins": ["some-plugin"]}, "extra Hermes plugins"),
+    # v1.0 Nous defaults: tolerated only when disabled; anything else by name
+    ({"plugins": ["google"], "plugin_states": {"google": "enabled"}}, "Hermes plugins switched on: google"),
+    ({"plugins": ["qqbot"], "plugin_states": {"qqbot": "not_enabled"}}, "Hermes plugins switched on: qqbot"),
+    ({"plugins": ["weixin"]}, "Hermes plugins switched on: weixin"),  # no states (older launcher)
+    ({"plugins": ["google", "some-plugin"], "plugin_states": {"google": "disabled", "some-plugin": "disabled"}},
+     "extra Hermes plugins installed: some-plugin"),
+    ({"plugins": [".install-jcnbassm"], "plugin_states": {}}, "extra Hermes plugins installed: .install-jcnbassm"),
+    ({"allow_lazy_installs": True}, "install plugins by itself"),
+    ({"allow_lazy_installs": None}, "install plugins by itself"),
     ({"write_safe_root": ""}, "not confined"),
     ({"workspace_synced": True}, "synced folder"),
     ({"workspace_synced": None}, "synced folder"),
@@ -189,6 +198,25 @@ def test_every_weakening_is_a_reason(change, reason):
     ok, reasons = local_policy.evaluate({**good_report(), **change}, config.LOCAL_MCP_URL)
     assert not ok
     assert any(reason in r for r in reasons), reasons
+
+
+def test_nous_default_plugins_pass_only_when_disabled():
+    """Hermes v1.0.3 installs and enables these four into every new home (default_plugins.py:1-8); a launch
+    switches them off. Disabled: tolerated. The name list is exact (no prefix or case games)."""
+    names = list(local_policy.NOUS_DEFAULT_PLUGINS)
+    assert names == ["google", "hermes-mobile-app-connector", "qqbot", "weixin"]
+    off = {n: "disabled" for n in names}
+    report = {**good_report(), "plugins": ["int3", *names], "plugin_states": {"int3": "enabled", **off},
+              "allow_lazy_installs": False}
+    assert local_policy.evaluate(report, config.LOCAL_MCP_URL) == (True, [])
+    for evil in ("Google", "google ", "qqbot2", "hermes-mobile-app-connector-x"):
+        ok, reasons = local_policy.evaluate({**report, "plugins": [*report["plugins"], evil],
+                                             "plugin_states": {**off, evil: "disabled"}}, config.LOCAL_MCP_URL)
+        assert not ok and any(f"extra Hermes plugins installed: {evil}" in r for r in reasons), (evil, reasons)
+    # the policy tells the launcher what to switch off, and to stop the installs
+    policy = local_policy.policy(config.LOCAL_MCP_URL)
+    assert policy["plugins_off"] == names
+    assert policy["config"]["security.allow_lazy_installs"] is False
 
 
 def test_good_report_passes_and_empty_report_fails():

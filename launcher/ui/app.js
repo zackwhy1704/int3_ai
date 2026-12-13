@@ -156,7 +156,9 @@ function renderInstall(p) {
   paintSteps(current, false)
   const v = st ? st.view : {}
   let numbers = ''
-  if (current === 1) numbers = v.no_numbers ? 'The Store isn\'t reporting progress here; click Watch in Microsoft Store to see it.' : (p.line || '')
+  // winget prints no sizes or percentage for Store installs (seen on 2026-12-13): then the page shows the
+  // elapsed time (below), the usual range and the Store's own view, from the start of the download.
+  if (current === 1) numbers = (!v.no_numbers && p.line) || 'Usually 2–20 minutes. To see it in the Store, click Watch in Microsoft Store.'
   if (outcome === 'pending') numbers = ''
   $('install-numbers').textContent = numbers
   $('install-stuck').hidden = !(v.stalled && current === 1)
@@ -296,6 +298,8 @@ async function refreshHermesLine() {
   try {
     const h = await call('hermes_status')
     $('get-hermes').hidden = h.found
+    // The "not tested with this version" note is about an installed Hermes: none when there isn't one.
+    $('hermes-note').hidden = !h.found
     if (!h.found) {
       // Not ready = not launchable: Launch stays disabled until hermes::assess says ready.
       line.textContent = !h.os_supported

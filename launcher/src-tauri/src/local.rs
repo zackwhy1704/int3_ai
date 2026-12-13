@@ -176,6 +176,17 @@ pub fn hermes_cli() -> PathBuf {
     if alias.exists() { alias } else { PathBuf::from("hermes") }
 }
 
+/// Every Hermes CLI call int3 makes: Desktop's home, and Hermes's documented opt-out of on-demand installs
+/// for THIS process only (HERMES_DISABLE_LAZY_INSTALLS, website reference/environment-variables.md @v1.0.3:
+/// "overrides the user-facing security.allow_lazy_installs"; never written to .env). Without it, the first
+/// CLI start on a new home spawns Hermes's detached default-plugin installer before int3 has written
+/// `security.allow_lazy_installs: false` (hermes_cli/default_plugins.py:17-19, 815-829).
+pub fn hermes_cmd(home: &Path) -> Command {
+    let mut c = Command::new(hermes_cli());
+    c.env("HERMES_HOME", home).env("HERMES_DISABLE_LAZY_INSTALLS", "1");
+    c
+}
+
 pub fn workspace(dirname: &str) -> PathBuf {
     if let Ok(w) = std::env::var("CB_LAUNCHER_WORKSPACE") {
         return PathBuf::from(w);
@@ -196,10 +207,6 @@ pub fn config_literal(v: &Value) -> String {
     }
 }
 
-pub fn config_set(key: &str, value: &Value) -> Result<(), String> {
-    config_set_with(key, value, false)
-}
-
 fn config_set_with(key: &str, value: &Value, force: bool) -> Result<(), String> {
     let literal = config_literal(value);
     let mut args = vec!["config", "set"];
@@ -207,7 +214,7 @@ fn config_set_with(key: &str, value: &Value, force: bool) -> Result<(), String> 
         args.push("--force");
     }
     args.extend([key, literal.as_str()]);
-    let out = crate::cmd::run(Command::new(hermes_cli()).args(&args).env("HERMES_HOME", hermes_home()), CONFIG_TIMEOUT)
+    let out = crate::cmd::run(hermes_cmd(&hermes_home()).args(&args), CONFIG_TIMEOUT)
         .map_err(|e| format!("Hermes's config command for {key}: {e}"))?;
     if out.status.success() {
         Ok(())
@@ -227,6 +234,68 @@ pub fn config_set_section(key: &str, value: &Value) -> Result<(), String> {
         Err(e) if e.contains("--force") => config_set_with(key, value, true),
         other => other,
     }
+}
+
+/// The policy's keys as one write per top-level section: each section as config.yaml holds it now, with
+/// int3's values laid over it (so the user's other keys in it stay), and only the sections that would
+/// change. `hermes config set` takes one key per call (hermes_cli/subcommands/config.py:27-34 @v1.0.3) and
+/// each call is a Python start (~1-3 s), so ~20 keys one by one took ~40 s of every launch; a section takes
+/// one call, and a relaunch with nothing changed takes none. A key with no dot is its own section.
+pub fn grouped_writes(cfg: &Value, keys: &Map<String, Value>) -> Vec<(String, Value)> {
+    let mut sections: Vec<(String, Value)> = Vec::new();
+    for (key, value) in keys {
+        let mut parts = key.split('.');
+        let top = parts.next().unwrap_or_default().to_string();
+        let rest: Vec<&str> = parts.collect();
+        let idx = match sections.iter().position(|(t, _)| *t == top) {
+            Some(i) => i,
+            None => {
+                let now = cfg.get(&top).cloned().unwrap_or(Value::Null);
+                let start = if rest.is_empty() || now.is_object() { now } else { json!({}) };
+                sections.push((top.clone(), start));
+                sections.len() - 1
+            }
+        };
+        if rest.is_empty() {
+            sections[idx].1 = value.clone();
+            continue;
+        }
+        let mut node = &mut sections[idx].1;
+        for (i, part) in rest.iter().enumerate() {
+            if !node.is_object() {
+                *node = json!({});
+            }
+            let map = node.as_object_mut().expect("object");
+            if i + 1 == rest.len() {
+                map.insert(part.to_string(), value.clone());
+                break;
+            }
+            node = map.entry(part.to_string()).or_insert_with(|| json!({}));
+        }
+    }
+    sections.into_iter().filter(|(top, v)| cfg.get(top) != Some(v)).collect()
+}
+
+/// `plugins.enabled` without, and `plugins.disabled` with, the plugins the server says to switch off
+/// (policy.plugins_off), the user's other entries kept: what `hermes plugins disable <name>` does ("remove
+/// from allow-list + add to disabled", website plugins.md @v1.0.3). A disabled default plugin stays
+/// disabled through Hermes's later updates (hermes_cli/default_plugins.py:4-6).
+pub fn plugins_switched_off(cfg: &Value, off: &[String]) -> Map<String, Value> {
+    let names = |k: &str| -> Vec<String> {
+        get(cfg, &["plugins", k]).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default()
+    };
+    let enabled: Vec<String> = names("enabled").into_iter().filter(|n| !off.contains(n)).collect();
+    let mut disabled = names("disabled");
+    for n in off {
+        if !disabled.contains(n) {
+            disabled.push(n.clone());
+        }
+    }
+    let mut m = Map::new();
+    m.insert("plugins.enabled".into(), json!(enabled));
+    m.insert("plugins.disabled".into(), json!(disabled));
+    m
 }
 
 /// The config keys to write: the policy's, with the local-model settings laid over them when the model is
@@ -252,13 +321,13 @@ pub const REG_TIMEOUT: Duration = Duration::from_secs(5);
 /// Does the Store build's CLI answer `--version` within `timeout`? (Part of "installed": hermes::assess.)
 /// HERMES_HOME is set as for every launcher call, so it reads the same home Desktop uses.
 pub fn cli_answers(timeout: Duration) -> bool {
-    crate::cmd::run(Command::new(hermes_cli()).arg("--version").env("HERMES_HOME", hermes_home()), timeout)
+    crate::cmd::run(hermes_cmd(&hermes_home()).arg("--version"), timeout)
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
 pub fn hermes_version() -> String {
-    crate::cmd::run(Command::new(hermes_cli()).arg("--version").env("HERMES_HOME", hermes_home()), crate::hermes::CLI_TIMEOUT)
+    crate::cmd::run(hermes_cmd(&hermes_home()).arg("--version"), crate::hermes::CLI_TIMEOUT)
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().chars().take(60).collect())
         .unwrap_or_default()
@@ -612,6 +681,10 @@ pub fn build_report_full(config_yaml: &str, env_text: &str, auth_json: &str, plu
         "user_profile_enabled": get(&cfg, &["memory", "user_profile_enabled"]).cloned().unwrap_or(Value::Null),
         "mcp_servers": servers,
         "mcp_url": get(&cfg, &["mcp_servers", mcp_name, "url"]).cloned().unwrap_or(Value::Null),
+        "plugin_states": plugin_states(&cfg, &plugins),
+        // Missing = Hermes's default, on (hermes_cli/config_defaults.py:1739 @v1.0.3).
+        "allow_lazy_installs": if cfg.is_null() { Value::Null } else {
+            get(&cfg, &["security", "allow_lazy_installs"]).cloned().unwrap_or(Value::Bool(true)) },
         "plugins": plugins,
         "write_safe_root": env_get(env_text, SAFE_ROOT_KEY).unwrap_or_default(),
         "workspace_synced": workspace_synced,
@@ -699,6 +772,33 @@ pub fn installed_plugins(home: &Path) -> Vec<String> {
     names
 }
 
+/// Each installed plugin as Hermes reads plugins.enabled / plugins.disabled ("disabled: won't load even if
+/// also in enabled"; neither = "not enabled", website plugins.md @v1.0.3).
+pub fn plugin_states(cfg: &Value, plugins: &[String]) -> Value {
+    let has = |k: &str, n: &str| get(cfg, &["plugins", k]).and_then(Value::as_array).map_or(false, |a| a.iter().any(|v| v.as_str() == Some(n)));
+    let mut m = Map::new();
+    for n in plugins {
+        let state = if has("disabled", n) { "disabled" } else if has("enabled", n) { "enabled" } else { "not_enabled" };
+        m.insert(n.clone(), json!(state));
+    }
+    Value::Object(m)
+}
+
+/// Hermes stages a plugin install in a `.install-*` folder beside the others and renames it when done.
+/// Such a folder is left out of the report only if it is transient: gone within `tries` checks `wait` apart.
+/// One that stays is reported by name (and refused).
+pub fn settled_plugins(mut list: impl FnMut() -> Vec<String>, tries: u32, wait: Duration) -> Vec<String> {
+    let mut names = list();
+    for _ in 0..tries {
+        if !names.iter().any(|n| n.starts_with(".install-")) {
+            break;
+        }
+        std::thread::sleep(wait);
+        names = list();
+    }
+    names
+}
+
 /// Install (overwrite) the int3 memory plugin's files. Done BEFORE `memory.provider: int3` is set.
 pub fn install_plugin(home: &Path) -> Result<(), String> {
     let dir = home.join("plugins").join(PLUGIN_NAME);
@@ -736,9 +836,16 @@ pub fn apply(policy: &Value, brains: &Value) -> Result<(PathBuf, bool), String> 
     let home = hermes_home();
     policy["config"].as_object().ok_or("bad policy from the server")?;
     install_plugin(&home)?;
-    let model_is_local = local_model_base_url(&parse_config(&read_text(&home.join("config.yaml")))).is_some();
-    for (key, value) in &effective_config(policy, model_is_local) {
-        config_set(key, value)?;
+    let cfg = parse_config(&read_text(&home.join("config.yaml")));
+    let model_is_local = local_model_base_url(&cfg).is_some();
+    let mut keys = effective_config(policy, model_is_local);
+    let off: Vec<String> = policy["plugins_off"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    if !off.is_empty() {
+        keys.extend(plugins_switched_off(&cfg, &off));
+    }
+    for (section, value) in grouped_writes(&cfg, &keys) {
+        config_set_section(&section, &value)?;
     }
     pin_local_model(&home, &policy["local_model"])?;
     let soul = &policy["soul"];
@@ -832,7 +939,7 @@ pub fn report(policy_mcp_name: &str, workspace_synced: bool) -> Value {
         &config_yaml,
         &env_text,
         &auth_json,
-        installed_plugins(&home),
+        settled_plugins(|| installed_plugins(&home), 3, Duration::from_secs(5)),
         policy_mcp_name,
         workspace_synced,
         &external_login_present,
@@ -949,7 +1056,7 @@ fn stop_verdict(exit_ok: bool, output: &str, alive: &[u32]) -> Result<(), String
 pub fn stop_gateway() -> Result<(), String> {
     let home = hermes_home();
     let mut pids = gateway_pids(&home);
-    let out = crate::cmd::run(Command::new(hermes_cli()).args(["gateway", "stop"]).env("HERMES_HOME", &home), GATEWAY_STOP_TIMEOUT)
+    let out = crate::cmd::run(hermes_cmd(&home).args(["gateway", "stop"]), GATEWAY_STOP_TIMEOUT)
         .map_err(|e| format!("int3 couldn't stop Hermes's background process (`hermes gateway stop`: {e})"))?;
     pids.extend(gateway_pids(&home));
     pids.sort_unstable();
@@ -988,6 +1095,86 @@ pub fn providers_link() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_writes_merge_into_sections_and_skip_unchanged() {
+        let cfg = parse_config("memory:\n  memory_enabled: true\n  user_char_limit: 900\napprovals:\n  mode: manual\n  cron_mode: deny\nmodel:\n  provider: x\n");
+        let mut keys = Map::new();
+        keys.insert("memory.memory_enabled".into(), json!(false));
+        keys.insert("approvals.mode".into(), json!("manual"));
+        keys.insert("approvals.cron_mode".into(), json!("deny"));
+        keys.insert("mcp_servers.int3.tools.include".into(), json!(["a"]));
+        keys.insert("fallback_providers".into(), json!([]));
+        let w = grouped_writes(&cfg, &keys);
+        let mut names: Vec<&str> = w.iter().map(|(k, _)| k.as_str()).collect();
+        names.sort();
+        // approvals already matches: no call. model untouched.
+        assert_eq!(names, vec!["fallback_providers", "mcp_servers", "memory"]);
+        let get_w = |n: &str| w.iter().find(|(k, _)| k == n).unwrap().1.clone();
+        assert_eq!(get_w("memory"), json!({"memory_enabled": false, "user_char_limit": 900}), "user's other key kept");
+        assert_eq!(get_w("mcp_servers"), json!({"int3": {"tools": {"include": ["a"]}}}));
+        assert_eq!(get_w("fallback_providers"), json!([]));
+        // Applying the writes leaves nothing to do the next time.
+        let mut after = cfg.clone();
+        for (k, v) in &w {
+            after.as_object_mut().unwrap().insert(k.clone(), v.clone());
+        }
+        assert!(grouped_writes(&after, &keys).is_empty());
+        // A scalar where a mapping is needed is replaced, not crashed on.
+        let odd = parse_config("memory: off\n");
+        assert_eq!(grouped_writes(&odd, &keys).iter().find(|(k, _)| k == "memory").unwrap().1, json!({"memory_enabled": false}));
+        // An empty file: every section is written.
+        assert_eq!(grouped_writes(&Value::Null, &keys).len(), 4);
+    }
+
+    #[test]
+    fn nous_plugins_are_switched_off_and_user_entries_kept() {
+        let off: Vec<String> = ["google", "qqbot"].iter().map(|s| s.to_string()).collect();
+        let cfg = parse_config("plugins:\n  enabled: [google, int3-memory, qqbot]\n  disabled: [mine]\n");
+        let m = plugins_switched_off(&cfg, &off);
+        assert_eq!(m["plugins.enabled"], json!(["int3-memory"]));
+        assert_eq!(m["plugins.disabled"], json!(["mine", "google", "qqbot"]));
+        let after = parse_config("plugins:\n  enabled: [int3-memory]\n  disabled: [mine, google, qqbot]\n");
+        assert_eq!(plugins_switched_off(&after, &off)["plugins.disabled"], json!(["mine", "google", "qqbot"]), "idempotent");
+        let m = plugins_switched_off(&Value::Null, &off);
+        assert_eq!(m["plugins.enabled"], json!([]));
+        assert_eq!(m["plugins.disabled"], json!(["google", "qqbot"]));
+    }
+
+    #[test]
+    fn report_has_plugin_states_and_lazy_installs() {
+        let yaml = "plugins:\n  enabled: [int3-memory, google]\n  disabled: [qqbot, google]\nsecurity:\n  allow_lazy_installs: false\n";
+        let plugins = vec!["google".to_string(), "int3-memory".into(), "qqbot".into(), "weixin".into()];
+        let r = build_report(yaml, "", plugins, "int3_brain", false);
+        assert_eq!(r["plugin_states"], json!({"google": "disabled", "int3-memory": "enabled", "qqbot": "disabled", "weixin": "not_enabled"}));
+        assert_eq!(r["allow_lazy_installs"], false);
+        assert_eq!(build_report("model:\n  provider: x\n", "", vec![], "int3_brain", false)["allow_lazy_installs"], true, "missing = Hermes default on");
+        assert_eq!(build_report("", "", vec![], "int3_brain", false)["allow_lazy_installs"], Value::Null);
+    }
+
+    #[test]
+    fn install_folders_are_dropped_only_if_transient() {
+        use std::cell::Cell;
+        let n = Cell::new(0);
+        let gone_after_one = settled_plugins(|| { n.set(n.get() + 1); if n.get() == 1 { vec![".install-ab".into(), "google".into()] } else { vec!["google".into()] } }, 3, Duration::ZERO);
+        assert_eq!(gone_after_one, vec!["google".to_string()]);
+        assert_eq!(n.get(), 2);
+        let n = Cell::new(0);
+        let stays = settled_plugins(|| { n.set(n.get() + 1); vec![".install-ab".into()] }, 3, Duration::ZERO);
+        assert_eq!(stays, vec![".install-ab".to_string()], "a folder that stays is reported");
+        assert_eq!(n.get(), 4);
+        let n = Cell::new(0);
+        settled_plugins(|| { n.set(n.get() + 1); vec!["google".into()] }, 3, Duration::ZERO);
+        assert_eq!(n.get(), 1, "no wait without a staging folder");
+    }
+
+    #[test]
+    fn hermes_calls_never_install_plugins() {
+        let c = hermes_cmd(Path::new("C:\\h"));
+        let envs: Vec<(String, String)> = c.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().into(), v?.to_string_lossy().into()))).collect();
+        assert!(envs.contains(&("HERMES_DISABLE_LAZY_INSTALLS".into(), "1".into())));
+        assert!(envs.iter().any(|(k, _)| k == "HERMES_HOME"));
+    }
 
     const CFG: &str = "agent:\n  disabled_toolsets:\n    - terminal\n    - web\nmemory:\n  memory_enabled: false\n  user_profile_enabled: false\napprovals:\n  mode: manual\n  cron_mode: deny\nmcp_servers:\n  int3_brain:\n    url: https://b.example/mcp\n    headers:\n      Authorization: Bearer ${INT3_BRAIN_TOKEN}\n";
 

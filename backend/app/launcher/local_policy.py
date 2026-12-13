@@ -40,6 +40,15 @@ REQUIRED_DISABLED_TOOLSETS = (
 # The only Hermes plugin local mode installs: the int3 memory provider (launcher/hermes-plugin/int3).
 MEMORY_PLUGIN = "int3"
 
+# Nous catalog plugins Hermes v1.0 installs into every new home and ENABLES (hermes_cli/default_plugins.py:1-8,
+# 10-19 @v1.0.3; plugin-catalog/<name>.yaml `default:`): a Gemini model provider, the phone connector (push
+# relay, a `push` gateway platform and mobile_* tools reaching a paired phone's calendar, contacts, location,
+# health) and two messaging gateways (QQ, WeChat). The launcher stops the install (security.allow_lazy_installs
+# below) and switches these off by name at every launch (`plugins.disabled`, "won't load even if also in
+# enabled": website plugins.md, Enabled vs. disabled). Tolerated ONLY when reported disabled; any other plugin,
+# or one of these switched on, is refused by name. Re-check this list on every Hermes version bump.
+NOUS_DEFAULT_PLUGINS = ("google", "hermes-mobile-app-connector", "qqbot", "weixin")
+
 MCP_TOOLS = ("search_brain", "validate_citations", "propose_claim", "list_proposals",
              "approve_proposal", "reject_proposal")
 
@@ -141,6 +150,9 @@ def policy(mcp_url: str, allowed_sources: tuple[str, ...] | list[str] = DEFAULT_
             # No silent second model (design §3.1): when the chosen model fails, Hermes says so.
             "fallback_providers": [],
             "skills.inline_shell": False,
+            # Hermes v1.0 installs catalog plugins on its own (CLI starts, Desktop's preflight, the gateway);
+            # nothing is fetched where this is off (hermes_cli/default_plugins.py:21-22, 323-327 @v1.0.3).
+            "security.allow_lazy_installs": False,
             # Desktop's first-run onboarding chat and the first-message profile offer (design §3.7):
             # documented switches, website/docs/user-guide/configuration.md:3416-3424 @v0.23.5.
             **ONBOARDING_CONFIG,
@@ -162,6 +174,8 @@ def policy(mcp_url: str, allowed_sources: tuple[str, ...] | list[str] = DEFAULT_
         "soul": {"begin": SOUL_BEGIN, "end": SOUL_END, "block": SOUL_BLOCK},
         "mcp_server_name": MCP_SERVER_NAME,
         "memory_plugin": MEMORY_PLUGIN,
+        # Switched off by name at every launch (`plugins.disabled`, and out of `plugins.enabled`).
+        "plugins_off": list(NOUS_DEFAULT_PLUGINS),
         "memory_url": memory_url,
         # Applied only when Hermes's model is served on this PC (a loopback base_url): every side task
         # pinned to it, plus these settings.
@@ -279,9 +293,21 @@ def evaluate(report: dict[str, Any], mcp_url: str,
     if not isinstance(plugins, list):
         reasons.append("plugins not reported")
     else:
+        # plugin_states: name -> enabled | disabled | not_enabled, as Hermes reads plugins.enabled/disabled.
+        # An older launcher sends none: then every plugin but int3's is refused, as before.
+        states = report.get("plugin_states")
+        states = states if isinstance(states, dict) else {}
         extra = sorted(str(x) for x in plugins if x != MEMORY_PLUGIN)
-        if extra:
-            reasons.append("extra Hermes plugins installed: " + ", ".join(extra))
+        unknown = [x for x in extra if x not in NOUS_DEFAULT_PLUGINS]
+        switched_on = [x for x in extra if x in NOUS_DEFAULT_PLUGINS and states.get(x) != "disabled"]
+        if unknown:
+            reasons.append("extra Hermes plugins installed: " + ", ".join(unknown))
+        if switched_on:
+            reasons.append("Hermes plugins switched on: " + ", ".join(switched_on)
+                           + ". int3 switches them off at each launch: click Launch Hermes again")
+    # Tolerated only when absent (a launcher older than this check does not report it).
+    if "allow_lazy_installs" in report and report.get("allow_lazy_installs") is not False:
+        reasons.append("Hermes may install plugins by itself (security.allow_lazy_installs)")
     # The int3 memory provider must be the active one (an older launcher reports no field: tolerated
     # only when absent, so an M1 report still passes until the launcher is updated).
     if "memory_provider" in report and report.get("memory_provider") != MEMORY_PLUGIN:

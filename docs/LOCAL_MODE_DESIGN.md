@@ -690,8 +690,9 @@ fixed in the launcher:
   explicit "✓ Hermes is installed" before sign-in.
   Observed on 2026-12-13 (Hermes Agent v1.0.3, package 2026.8299.1770.0, winget v1.30.320, two fresh
   installs of ~3 GB in 2 min 17 s and 2 min 46 s): winget printed "Starting package install..." and then
-  nothing until "Successfully installed": no percentage and no sizes. So the Downloading step shows
-  "The Store isn't reporting progress" after 120 s, not numbers.
+  nothing until "Successfully installed": no percentage and no sizes. So whenever there are no numbers the
+  Downloading step shows the elapsed time, "Usually 2–20 minutes" and points at **Watch in Microsoft
+  Store**, from the start of the download.
 - **"Installed" means ready (launcher `hermes.rs` `assess`, 2026-12-13):** the package's Get-AppxPackage
   Status is `Ok`, its InstallLocation and `Hermes Agent.exe` exist, AND the Store build's CLI alias
   (`%LOCALAPPDATA%\Microsoft\WindowsApps\hermes.exe`) answers `--version` within 15 s. `hermes_present`
@@ -755,6 +756,77 @@ separate onboardings:
      false, which Hermes treats as "ask". The launcher's parser (YAML 1.2) would read the same text as the
      string "off". So the launcher counts "off" only when the file visibly quotes it, as `hermes config set`
      writes it (`profile_build: "off"`, checked live on v0.23.5).
+
+#### Hermes v1.0 default plugins (cited @v1.0.3, package 2026.8299.1770.0 = tag commit 0d11464)
+
+- **What happens.** Hermes v1.0 installs every catalog plugin marked `default:` into each new home, at the
+  catalog's pin, and **enables** it, exactly once per home (`hermes_cli/default_plugins.py:1-8,10-19`,
+  recorded in `_default_plugins_installed`). It runs:
+  - on CLI starts (boot step `step_install_default_plugins`, `:815`, which spawns a detached child);
+  - in Desktop's and Docker's preflight;
+  - on `profile create`.
+
+  On a fresh PC the first `hermes config set` int3 ran was enough. All four then showed in
+  `plugins.enabled`.
+- **The four, as of v1.0.3** (`plugin-catalog/<name>.yaml`):
+  - `google`: the Gemini model provider.
+  - `hermes-mobile-app-connector`: push notifications through the Nous relay (APNs/FCM), plus a send-only
+    `push` gateway platform. It also adds `mobile_*` tools that reach a paired phone's calendar, reminders,
+    health data, contacts, location and alarms, and dashboard routes for pairing. It runs 2 background
+    threads. With no phone paired it "loads quietly", and no agent has device access.
+  - `qqbot` and `weixin`: QQ and WeChat **messaging gateways**. Each stays idle until credentials or a QR
+    login are set.
+- **Documented off-switches.**
+  - `security.allow_lazy_installs: false` stops the fetch (`default_plugins.py:21-22`, policy
+    `:295-308`, re-checked at `:323-327`; `reference/package-management.md:243-247`).
+  - `HERMES_DISABLE_LAZY_INSTALLS=1` does the same for one process (`reference/environment-variables.md:862`:
+    internal, never in `.env`).
+  - `plugins.disabled` "won't load even if also in enabled" (`user-guide/features/plugins.md:1010-1013`).
+    A disabled default keeps that choice across Hermes updates (`default_plugins.py:4-6`, `plugin-catalog.md:173-180`).
+- **What int3 does (launcher `local.rs`, server `local_policy.py`):**
+  - Every Hermes CLI call int3 makes goes through `hermes_cmd()`, which carries
+    `HERMES_DISABLE_LAZY_INSTALLS=1`. So int3's own calls never trigger the install, even before the
+    setting is written.
+  - The policy sets `security.allow_lazy_installs: false`.
+  - At every launch the launcher removes the policy's `plugins_off` list (the four) from `plugins.enabled`
+    and adds it to `plugins.disabled`. The user's other entries stay.
+  - The report adds:
+    - `plugin_states`, each installed plugin as `enabled`, `disabled` or `not_enabled`;
+    - `allow_lazy_installs` (a missing key means Hermes's default, true).
+  - Posture allows only the named Nous plugins, and only when reported `disabled`.
+    - A Nous plugin that is switched on is refused by name ("Hermes plugins switched on: …").
+    - Any other plugin is refused by name ("extra Hermes plugins installed: …").
+    - Lazy installs left on are refused too.
+  - A half-installed `.install-*` folder (Hermes's staging name) is left out of the report only if it is
+    gone within 3 checks 5 s apart. One that stays is reported, and refused.
+- **Background starters in v1.0.**
+  - Desktop starts its gateway with `gateway ensure`, and the gateway outlives the app
+    (`windows_package_update_gateways.py:5-6`).
+  - CLI chat clients start an idle-exit gateway (`gateway_runtime_attach.py:95-112`).
+  - Any CLI start can spawn the default-plugin child.
+  - Nothing starts at sign-in:
+    - the AppxManifest declares no StartupTask (only the `hermes` protocol, the three CLI aliases and a
+      CopilotKeyProvider);
+    - Desktop has no `setLoginItemSettings`;
+    - in runs sampled every second, Desktop never started on its own.
+- **Faster apply.**
+  - `hermes config set` takes one key per call (`hermes_cli/subcommands/config.py:27-34`), and there is no
+    batch or import command.
+  - Editing config.yaml directly is documented, but Hermes's own writer canonicalizes the file.
+  - So the launcher writes one `config set <section> <mapping>` per top-level section: the section as the
+    file holds it, with int3's keys laid over it (`grouped_writes`). Sections that already match are
+    skipped.
+- **Config keys v0.23.5 → v1.0.3.**
+  - Every key int3 sets exists in both versions with the same default and the same reader semantics:
+    - `approvals.mode` modes are still `manual|smart|off` (`approval/context.py:347`);
+    - `tools.tool_search.enabled` is still `auto|on|off` (`tools/deferral.py:350`);
+    - `onboarding.run` is still read from the root config (`hermes_cli/onboarding_run.py:16-38`);
+    - shared-metrics `OFFER_VERSION` is still 2;
+    - the MCP `tools.include|resources|prompts` and `timeout` keys moved to `tools/mcp/` unchanged;
+    - the `auxiliary` task list is identical.
+  - The toolsets int3 disables all still exist (now in `tools/toolsets.py`). Eight messaging toolsets left
+    the core (`hermes-qqbot`, `hermes-weixin`, `hermes-wecom*`, `hermes-feishu`, `hermes-dingtalk`,
+    `feishu_doc|drive`), moving to plugins such as the two above.
 
 ### 3.8 Server changes
 
